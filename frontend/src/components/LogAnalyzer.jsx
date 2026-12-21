@@ -6,19 +6,17 @@ import {
     Upload,
     Trash2,
     ShieldAlert,
-    AlertTriangle,
-    Terminal,
     Activity,
     CheckCircle2,
     Copy,
     Check,
-    Filter,
     Search,
     AlertCircle,
     Zap,
     Server,
     Flame,
-    Monitor
+    Monitor,
+    RotateCcw,
 } from 'lucide-react';
 import LoadingSpinner from './LoadingSpinner';
 import { saveActivity } from '../utils/historyManager';
@@ -48,7 +46,7 @@ Aug 19 11:05:00 secure-srv sshd[12500]: Accepted publickey for ahmad from 192.16
     firewall: `Aug 19 12:00:01 edge-fw kernel: [UFW BLOCK] IN=eth0 OUT= MAC=00:1a:2b:3c:4d:5e SRC=198.51.100.4 DST=192.168.1.10 PROTO=TCP DPT=22
 Aug 19 12:00:02 edge-fw kernel: [UFW BLOCK] IN=eth0 OUT= MAC=00:1a:2b:3c:4d:5e SRC=198.51.100.4 DST=192.168.1.10 PROTO=TCP DPT=80
 Aug 19 12:00:03 edge-fw kernel: [UFW BLOCK] IN=eth0 OUT= MAC=00:1a:2b:3c:4d:5e SRC=198.51.100.4 DST=192.168.1.10 PROTO=TCP DPT=443
-Aug 19 12:00:04 edge-fw kernel: [UFW BLOCK] IN=eth0 OUT= MAC=00:1a:2b:3c:4d:5e SRC=198.51.100.4 DST=192.168.1.10 PROTO=TCP DPT=3389`
+Aug 19 12:00:04 edge-fw kernel: [UFW BLOCK] IN=eth0 OUT= MAC=00:1a:2b:3c:4d:5e SRC=198.51.100.4 DST=192.168.1.10 PROTO=TCP DPT=3389`,
 };
 
 export default function LogAnalyzer() {
@@ -61,18 +59,15 @@ export default function LogAnalyzer() {
     const [searchFilter, setSearchFilter] = useState('');
     const fileInputRef = useRef(null);
 
-    // const API_BASE = import.meta.env.VITE_API_BASE_URL
-    //     ? `${import.meta.env.VITE_API_BASE_URL}/api/logs`
-    //     : 'http://127.0.0.1:8000/api/logs'; removed it
-
     const copyToClipboard = (text, key) => {
         if (!text) return;
-        navigator.clipboard.writeText(typeof text === 'object' ? JSON.stringify(text, null, 2) : text);
+        const formatted = typeof text === 'object' ? JSON.stringify(text, null, 2) : String(text);
+        navigator.clipboard.writeText(formatted);
         setCopiedKey(key);
         setTimeout(() => setCopiedKey(null), 2000);
     };
 
-    // Fast, non-blocking binary chunked Base64 encoder (prevents UI freeze on large 17k+ lines)
+    // Fast, non-blocking binary chunked Base64 encoder (prevents UI freeze on large files)
     const fastBase64Encode = (str) => {
         try {
             const bytes = new TextEncoder().encode(str);
@@ -88,27 +83,31 @@ export default function LogAnalyzer() {
         }
     };
 
-    const handleAnalyze = async () => {
-        if (!rawLogs.trim()) return;
+    const handleAnalyze = async (e) => {
+        if (e) e.preventDefault();
+        if (!rawLogs.trim() || loading) return;
+
         setLoading(true);
         setError('');
         setResults(null);
 
         try {
-            // Encode logs to pass cloud firewalls smoothly without blocking the thread
             const encodedLogs = fastBase64Encode(rawLogs);
-
             const res = await apiClient.post('/api/logs/analyze', {
                 raw_logs: encodedLogs,
-                is_encoded: true
+                is_encoded: true,
             });
             setResults(res.data);
             saveActivity({
                 module: 'Log Analyzer',
                 action: 'Log Analysis',
-                target: uploadedFileMeta ? `${uploadedFileMeta.name} (${res.data.summary.total_lines} lines)` : `Stream (${res.data.summary.total_lines} lines)`,
-                summary: `Analyzed logs: found ${res.data.summary.total_threats} threat(s) and ${res.data.summary.brute_force_alerts?.length || 0} brute-force attempt(s)`,
-                fullResult: res.data
+                target: uploadedFileMeta
+                    ? `${uploadedFileMeta.name} (${res.data.summary.total_lines} lines)`
+                    : `Stream (${res.data.summary.total_lines} lines)`,
+                summary: `Analyzed logs: found ${res.data.summary.total_threats} threat(s) and ${
+                    res.data.summary.brute_force_alerts?.length || 0
+                } brute-force attempt(s)`,
+                fullResult: res.data,
             });
         } catch (err) {
             setError(err.response?.data?.detail || 'Log analysis failed or backend is unreachable.');
@@ -118,355 +117,572 @@ export default function LogAnalyzer() {
     };
 
     const handleFileUpload = (e) => {
-        const file = e.target.files[0];
-        if (file) {
-            const reader = new FileReader();
-            reader.onload = (event) => {
-                const text = event.target.result;
-                setRawLogs(text);
-                const lines = text.split('\n').length;
-                const sizeKb = (file.size / 1024).toFixed(1);
-                setUploadedFileMeta({
-                    name: file.name,
-                    size: `${sizeKb} KB`,
-                    lines: lines
-                });
-            };
-            reader.readAsText(file);
-        }
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        const reader = new FileReader();
+        reader.onload = (event) => {
+            const text = event.target?.result || '';
+            setRawLogs(text);
+            setError('');
+            setResults(null);
+            setUploadedFileMeta({
+                name: file.name,
+                size: `${(file.size / 1024).toFixed(1)} KB`,
+                lines: text.split('\n').length,
+            });
+        };
+        reader.readAsText(file);
     };
 
     const handleClear = () => {
         setRawLogs('');
         setUploadedFileMeta(null);
+        setResults(null);
+        setError('');
+        setSearchFilter('');
         if (fileInputRef.current) fileInputRef.current.value = '';
+    };
+
+    const loadPreset = (presetKey) => {
+        setRawLogs(PRESETS[presetKey]);
+        setUploadedFileMeta(null);
+        setError('');
+        setResults(null);
     };
 
     const lineCount = rawLogs.trim() ? rawLogs.trim().split('\n').length : 0;
 
-    const filteredEvents = results?.flagged_events?.filter(event => {
-        if (!searchFilter) return true;
-        const query = searchFilter.toLowerCase();
-        return event.threat?.toLowerCase().includes(query) ||
-            event.raw?.toLowerCase().includes(query) ||
-            event.severity?.toLowerCase().includes(query) ||
-            event.category?.toLowerCase().includes(query) ||
-            String(event.line).includes(query);
-    }) || [];
+    const filteredEvents =
+        results?.flagged_events?.filter((event) => {
+            if (!searchFilter.trim()) return true;
+            const query = searchFilter.toLowerCase();
+            return (
+                event.threat?.toLowerCase().includes(query) ||
+                event.raw?.toLowerCase().includes(query) ||
+                event.severity?.toLowerCase().includes(query) ||
+                event.category?.toLowerCase().includes(query) ||
+                String(event.line).includes(query)
+            );
+        }) || [];
 
     return (
-        <div className="w-full bg-slate-900/60 backdrop-blur-xl border border-slate-800/80 rounded-2xl shadow-[0_0_50px_rgba(0,0,0,0.5)] p-6 sm:p-8 text-slate-200 relative overflow-hidden">
-            {/* Ambient Background Glow */}
-            <div className="absolute top-0 right-0 w-96 h-96 bg-emerald-600/10 rounded-full blur-3xl pointer-events-none -mr-20 -mt-20"></div>
+        <section
+            aria-labelledby="log-analyzer-heading"
+            className="w-full bg-slate-900/70 backdrop-blur-2xl border border-slate-700/70 rounded-2xl shadow-[0_24px_80px_rgba(0,0,0,0.55)] p-5 sm:p-7 text-slate-100 relative overflow-hidden"
+        >
+            {/* Ambient Glow & Dot Grid */}
+            <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:24px_24px] opacity-25"
+            />
+            <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-24 -right-24 w-80 h-80 bg-emerald-500/12 rounded-full blur-[100px]"
+            />
+            <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -bottom-24 -left-24 w-72 h-72 bg-teal-500/10 rounded-full blur-[100px]"
+            />
 
-            {/* Top Tactical Header */}
-            <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 mb-8 border-b border-slate-800/80">
-                <div className="flex items-center gap-4">
-                    <div className="p-3 bg-emerald-500/10 rounded-xl border border-emerald-500/30 shadow-[0_0_20px_rgba(16,185,129,0.2)]">
-                        <FileText className="w-7 h-7 text-emerald-400" />
+            {/* Header */}
+            <header className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 mb-6 border-b border-slate-800/80">
+                <div className="flex items-center gap-3.5">
+                    <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-emerald-500/20 to-teal-400/20 border border-emerald-400/35 flex items-center justify-center shadow-[0_0_24px_rgba(16,185,129,0.2)] shrink-0">
+                        <FileText className="w-5 h-5 text-emerald-300" aria-hidden="true" />
                     </div>
                     <div>
-                        <div className="flex items-center gap-2 mb-1">
-                            <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-wide">Log Analyzer & SIEM</h2>
-                        </div>
-                        <p className="text-sm text-slate-400 font-mono">
-                            Heuristic regex signature matching, brute-force correlation, and attack telemetry parser.
+                        <h1
+                            id="log-analyzer-heading"
+                            className="text-xl sm:text-2xl font-bold text-white tracking-tight"
+                        >
+                            Log Analyzer & SIEM
+                        </h1>
+                        <p className="text-sm text-slate-300 mt-0.5">
+                            Heuristic regex signature matching, brute-force correlation, and attack telemetry parsing.
                         </p>
                     </div>
                 </div>
 
-                <div className="flex items-center gap-2 self-start md:self-auto bg-slate-950/60 px-3 py-1.5 rounded-lg border border-slate-800 text-xs font-mono text-slate-400">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                    <span>(UP TO 25MB)  ACTIVE</span>
+                <div className="flex items-center gap-2 self-start sm:self-auto bg-slate-950/80 px-3 py-1.5 rounded-full border border-slate-700/80 text-xs font-mono text-emerald-300">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
+                    <span>{loading ? 'TRIAGING LOGS' : 'MAX 25MB • READY'}</span>
                 </div>
-            </div>
+            </header>
 
-            {/* Presets & Ingestion Action Bar */}
-            <div className="relative z-10 bg-slate-950/60 border border-slate-800/80 rounded-2xl p-5 sm:p-6 mb-8 shadow-inner">
+            {/* Input & Presets Card */}
+            <div className="relative z-10 bg-slate-950/70 border border-slate-800 rounded-2xl p-5 mb-6">
                 <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                     <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-mono text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-                            Sample Ingestion:
+                        <span className="text-xs font-mono text-slate-300 uppercase tracking-wider">
+                            Samples:
                         </span>
                         <button
-                            onClick={() => { setRawLogs(PRESETS.web); setUploadedFileMeta(null); }}
-                            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white text-xs font-mono rounded-lg border border-slate-800 transition-colors"
+                            type="button"
+                            onClick={() => loadPreset('web')}
+                            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-200 hover:text-white text-xs font-mono rounded-lg border border-slate-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                         >
-                            Web Attacks (SQLi/XSS)
+                            Web Attacks
                         </button>
                         <button
-                            onClick={() => { setRawLogs(PRESETS.auth); setUploadedFileMeta(null); }}
-                            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white text-xs font-mono rounded-lg border border-slate-800 transition-colors"
+                            type="button"
+                            onClick={() => loadPreset('auth')}
+                            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-200 hover:text-white text-xs font-mono rounded-lg border border-slate-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                         >
                             SSH Brute Force
                         </button>
                         <button
-                            onClick={() => { setRawLogs(PRESETS.windows); setUploadedFileMeta(null); }}
-                            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white text-xs font-mono rounded-lg border border-slate-800 transition-colors flex items-center gap-1.5"
+                            type="button"
+                            onClick={() => loadPreset('windows')}
+                            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-200 hover:text-white text-xs font-mono rounded-lg border border-slate-700 transition-colors inline-flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                         >
-                            <Monitor className="w-3 h-3 text-cyan-400" />
-                            Windows Event Logs
+                            <Monitor className="w-3.5 h-3.5 text-cyan-300" aria-hidden="true" />
+                            <span>Windows Events</span>
                         </button>
                         <button
-                            onClick={() => { setRawLogs(PRESETS.firewall); setUploadedFileMeta(null); }}
-                            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white text-xs font-mono rounded-lg border border-slate-800 transition-colors"
+                            type="button"
+                            onClick={() => loadPreset('firewall')}
+                            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-200 hover:text-white text-xs font-mono rounded-lg border border-slate-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                         >
-                            Firewall Port Drops
+                            Firewall Drops
                         </button>
                     </div>
 
                     <div className="flex items-center gap-2">
-                        <label className="cursor-pointer px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-xs font-mono font-medium rounded-lg text-slate-300 border border-slate-700 hover:border-slate-600 transition-all flex items-center gap-2 shadow-sm">
-                            <Upload className="w-3.5 h-3.5 text-emerald-400" />
+                        <input
+                            ref={fileInputRef}
+                            id="log-file-upload"
+                            type="file"
+                            accept=".log,.txt,.csv,.xml,.evtx"
+                            onChange={handleFileUpload}
+                            className="sr-only"
+                        />
+                        <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-xs font-mono font-medium rounded-lg text-slate-200 border border-slate-700 hover:border-emerald-400/50 transition-all inline-flex items-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                        >
+                            <Upload className="w-3.5 h-3.5 text-emerald-300" aria-hidden="true" />
                             <span>Upload File</span>
-                            <input ref={fileInputRef} type="file" accept=".log,.txt,.csv,.xml,.evtx" onChange={handleFileUpload} className="hidden" />
-                        </label>
-                        {rawLogs && (
+                        </button>
+                        {(rawLogs || results) && (
                             <button
+                                type="button"
                                 onClick={handleClear}
-                                className="px-3 py-1.5 bg-slate-900 hover:bg-red-950/40 text-slate-400 hover:text-red-300 text-xs font-mono rounded-lg border border-slate-800 hover:border-red-500/40 transition-colors flex items-center gap-1.5"
-                                title="Clear Editor"
+                                className="px-3 py-1.5 bg-slate-900 hover:bg-rose-950/40 text-slate-300 hover:text-rose-200 text-xs font-mono rounded-lg border border-slate-700 hover:border-rose-500/40 transition-colors inline-flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
                             >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                                 <span>Clear</span>
                             </button>
                         )}
                     </div>
                 </div>
 
-                {/* Uploaded File Status Pill */}
+                {/* Uploaded File Meta Banner */}
                 {uploadedFileMeta && (
-                    <div className="mb-3 px-3.5 py-2 bg-emerald-950/30 border border-emerald-500/30 rounded-xl flex items-center justify-between text-xs font-mono text-emerald-300">
+                    <div
+                        role="status"
+                        className="mb-3 px-3.5 py-2 bg-emerald-950/35 border border-emerald-500/40 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-emerald-200"
+                    >
                         <div className="flex items-center gap-2">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                            <span>Loaded File: <strong>{uploadedFileMeta.name}</strong> ({uploadedFileMeta.size} • {uploadedFileMeta.lines.toLocaleString()} lines)</span>
+                            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                            <span>
+                                Loaded: <strong>{uploadedFileMeta.name}</strong> ({uploadedFileMeta.size} •{' '}
+                                {uploadedFileMeta.lines.toLocaleString()} lines)
+                            </span>
                         </div>
-                        <span className="text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded font-bold">READY TO ANALYZE</span>
+                        <span className="text-[11px] bg-emerald-500/20 px-2 py-0.5 rounded font-bold">
+                            READY
+                        </span>
                     </div>
                 )}
 
-                {/* Raw Log Input Textarea */}
-                <div className="relative mb-4">
-                    <textarea
-                        value={rawLogs}
-                        onChange={(e) => setRawLogs(e.target.value)}
-                        placeholder="Paste raw log lines (Windows Events / Nginx / Apache / SSH / Syslog / UFW) or upload a .log file..."
-                        rows={7}
-                        className="w-full p-4 bg-slate-900/90 border border-slate-700/80 rounded-xl font-mono text-xs text-slate-200 placeholder-slate-500 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 focus:outline-none scrollbar-thin scrollbar-thumb-slate-800 transition-all leading-relaxed"
-                    />
-                    <div className="absolute bottom-3 right-3 text-[11px] font-mono text-slate-500 bg-slate-950/80 px-2 py-0.5 rounded border border-slate-800">
-                        {lineCount.toLocaleString()} lines
+                <form onSubmit={handleAnalyze} className="space-y-3.5">
+                    <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                            <label htmlFor="raw-logs-input" className="text-xs font-medium text-slate-200">
+                                Raw log stream
+                            </label>
+                            <span className="text-xs font-mono text-slate-400">
+                                {lineCount.toLocaleString()} line{lineCount === 1 ? '' : 's'}
+                            </span>
+                        </div>
+                        <textarea
+                            id="raw-logs-input"
+                            value={rawLogs}
+                            onChange={(e) => setRawLogs(e.target.value)}
+                            placeholder="Paste raw log lines (Windows Events / Nginx / Apache / SSH / Syslog / UFW) or upload a .log file..."
+                            rows={7}
+                            aria-describedby="log-input-hint"
+                            disabled={loading}
+                            className="w-full p-4 bg-slate-900/90 border border-slate-700 rounded-xl font-mono text-xs sm:text-sm text-slate-100 placeholder-slate-400 focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/30 focus:outline-none scrollbar-thin scrollbar-thumb-slate-700 transition-all leading-relaxed disabled:opacity-50"
+                        />
+                        <p id="log-input-hint" className="mt-1 text-xs text-slate-400">
+                            Supports .log, .txt, .csv, .xml, and .evtx text exports.
+                        </p>
                     </div>
-                </div>
 
-                <button
-                    onClick={handleAnalyze}
-                    disabled={loading || !rawLogs.trim()}
-                    className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl shadow-[0_0_25px_rgba(16,185,129,0.3)] disabled:opacity-50 disabled:shadow-none transition-all flex items-center justify-center gap-2 font-mono text-sm"
-                >
-                    <Zap className="w-4 h-4" />
-                    {loading ? 'Correlating and Triaging Security Events...' : 'Execute SIEM Analysis'}
-                </button>
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                        <button
+                            type="submit"
+                            disabled={loading || !rawLogs.trim()}
+                            className="flex-1 py-3 bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white font-semibold rounded-xl shadow-[0_8px_24px_rgba(16,185,129,0.28)] disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 transition-all flex items-center justify-center gap-2 text-sm"
+                        >
+                            <Zap className="w-4 h-4" aria-hidden="true" />
+                            <span>
+                                {loading ? 'Correlating security events...' : 'Execute SIEM Analysis'}
+                            </span>
+                        </button>
+                    </div>
+                </form>
             </div>
 
-            {/* Error Message */}
-            {error && (
-                <div className="relative z-10 p-4 bg-red-950/40 border border-red-500/40 text-red-300 rounded-xl font-medium text-sm mb-6 flex items-start gap-3 shadow-lg font-mono">
-                    <AlertCircle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
-                    <div>
-                        <span className="font-bold text-red-200 block">ANALYZER_ERROR:</span>
-                        <span>{error}</span>
-                    </div>
-                </div>
-            )}
-
-            {/* Loading Indicator */}
-            {loading && (
-                <div className="relative z-10 my-10">
-                    <LoadingSpinner text="Scanning regex signatures, evaluating brute force thresholds & categorizing IP sources..." color="#10b981" />
-                </div>
-            )}
-
-            {/* Results Dashboard */}
-            {results && !loading && (
-                <motion.div
-                    initial={{ opacity: 0, y: 15 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.25 }}
-                    className="relative z-10 space-y-6"
-                >
-                    {/* SIEM Threat Metric Counters */}
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                        <div className="p-5 bg-slate-950/80 border border-slate-800 rounded-2xl">
-                            <span className="text-xs uppercase font-mono text-slate-400 block mb-1">Total Ingested Lines</span>
-                            <span className="text-3xl font-bold text-white font-mono">{results.summary.total_lines}</span>
-                        </div>
-                        <div className={`p-5 border rounded-2xl ${results.summary.total_threats > 0
-                            ? 'bg-red-950/30 border-red-500/40 shadow-[0_0_25px_rgba(239,68,68,0.15)]'
-                            : 'bg-slate-950/80 border-slate-800'
-                            }`}>
-                            <span className="text-xs uppercase font-mono text-slate-400 block mb-1">Flagged Threat Signatures</span>
-                            <span className={`text-3xl font-bold font-mono ${results.summary.total_threats > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
-                                {results.summary.total_threats}
-                            </span>
-                        </div>
-                        <div className={`p-5 border rounded-2xl ${results.summary.brute_force_alerts?.length > 0
-                            ? 'bg-amber-950/30 border-amber-500/40 shadow-[0_0_25px_rgba(245,158,11,0.15)]'
-                            : 'bg-slate-950/80 border-slate-800'
-                            }`}>
-                            <span className="text-xs uppercase font-mono text-slate-400 block mb-1">Brute-Force Anomaly Triggers</span>
-                            <span className={`text-3xl font-bold font-mono ${results.summary.brute_force_alerts?.length > 0 ? 'text-amber-400' : 'text-slate-400'}`}>
-                                {results.summary.brute_force_alerts?.length || 0}
-                            </span>
-                        </div>
-                    </div>
-
-                    {/* Brute Force Anomaly Banner */}
-                    {results.summary.brute_force_alerts?.length > 0 && (
-                        <div className="p-5 bg-amber-950/30 border border-amber-500/40 rounded-2xl shadow-xl">
-                            <div className="flex items-center gap-2 mb-3">
-                                <Flame className="w-5 h-5 text-amber-400" />
-                                <h4 className="text-sm font-bold text-amber-400 uppercase tracking-wider font-mono">Authentication Anomaly Alert</h4>
+            {/* Live Status Region */}
+            <div aria-live="polite" aria-atomic="true" className="relative z-10">
+                <AnimatePresence mode="wait">
+                    {error && (
+                        <motion.div
+                            key="error"
+                            role="alert"
+                            initial={{ opacity: 0, y: -8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0 }}
+                            className="p-4 bg-rose-950/45 border border-rose-500/45 text-rose-200 rounded-xl text-sm mb-5 flex items-start gap-3"
+                        >
+                            <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
+                            <div>
+                                <span className="font-semibold text-rose-100 block font-mono text-xs uppercase mb-0.5">
+                                    Analyzer error
+                                </span>
+                                <span>{error}</span>
                             </div>
-                            <div className="space-y-2">
-                                {results.summary.brute_force_alerts.map((alert, idx) => (
-                                    <div key={idx} className="p-3 bg-slate-900/90 rounded-xl border border-amber-500/20 text-xs font-mono text-amber-200 flex items-center justify-between">
-                                        <div>
-                                            Host <span className="font-bold underline text-white">{alert.ip}</span> generated {alert.failed_attempts} failed login attempts ({alert.assessment}).
-                                        </div>
-                                        <button
-                                            onClick={() => copyToClipboard(alert.ip, `bf-ip-${idx}`)}
-                                            className="text-slate-400 hover:text-white ml-2"
-                                            title="Copy IP"
-                                        >
-                                            {copiedKey === `bf-ip-${idx}` ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                                        </button>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
+                        </motion.div>
                     )}
 
-                    {/* Offending IPs and Signatures Breakdown */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                        {/* Top Source IPs */}
-                        <div className="p-6 bg-slate-950/80 border border-slate-800 rounded-2xl">
-                            <div className="flex items-center justify-between mb-4">
-                                <h4 className="text-base font-bold text-white font-mono flex items-center gap-2">
-                                    <Server className="w-4 h-4 text-emerald-400" />
-                                    Top Offending Source IPs
-                                </h4>
-                                <span className="text-xs font-mono text-slate-500">{results.summary.top_source_ips.length} IPs</span>
+                    {loading && (
+                        <motion.div
+                            key="loading"
+                            role="status"
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            exit={{ opacity: 0 }}
+                            className="my-6"
+                        >
+                            <LoadingSpinner
+                                text="Scanning regex signatures, brute-force thresholds & IP sources..."
+                                color="#34d399"
+                            />
+                        </motion.div>
+                    )}
+
+                    {results && !loading && (
+                        <motion.div
+                            key="results"
+                            initial={{ opacity: 0, y: 12 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={{ duration: 0.22 }}
+                            className="space-y-5"
+                        >
+                            {/* Global Result Bar */}
+                            <div className="flex items-center justify-between px-1">
+                                <span className="text-xs font-mono text-emerald-300 inline-flex items-center gap-1.5">
+                                    <span className="w-2 h-2 rounded-full bg-emerald-400" aria-hidden="true" />
+                                    Analysis complete
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => copyToClipboard(results, 'raw-json')}
+                                    className="inline-flex items-center gap-1.5 text-xs font-mono text-slate-300 hover:text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                                >
+                                    {copiedKey === 'raw-json' ? (
+                                        <>
+                                            <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                                            <span>Copied JSON</span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                                            <span>Copy JSON</span>
+                                        </>
+                                    )}
+                                </button>
                             </div>
-                            <div className="space-y-2 max-h-52 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-slate-800">
-                                {results.summary.top_source_ips.length > 0 ? (
-                                    results.summary.top_source_ips.map((item, idx) => (
-                                        <div key={idx} className="flex justify-between items-center p-3 bg-slate-900/90 rounded-xl border border-slate-800 font-mono text-xs">
-                                            <div className="flex items-center gap-2">
-                                                <span className="w-2 h-2 rounded-full bg-red-400"></span>
-                                                <span className="text-white font-semibold">{item.ip}</span>
-                                            </div>
-                                            <div className="flex items-center gap-2">
-                                                <span className="px-2 py-0.5 bg-red-500/10 text-red-300 border border-red-500/20 rounded text-[11px] font-bold">
-                                                    {item.count} events
+
+                            {/* Metric Counters */}
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                                <div className="p-5 bg-slate-950/80 border border-slate-800 rounded-2xl">
+                                    <span className="text-xs uppercase font-mono text-slate-400 block mb-1">
+                                        Ingested Lines
+                                    </span>
+                                    <span className="text-3xl font-bold text-white font-mono">
+                                        {results.summary.total_lines?.toLocaleString()}
+                                    </span>
+                                </div>
+                                <div
+                                    className={`p-5 border rounded-2xl ${
+                                        results.summary.total_threats > 0
+                                            ? 'bg-rose-950/35 border-rose-500/45'
+                                            : 'bg-slate-950/80 border-slate-800'
+                                    }`}
+                                >
+                                    <span className="text-xs uppercase font-mono text-slate-400 block mb-1">
+                                        Flagged Threats
+                                    </span>
+                                    <span
+                                        className={`text-3xl font-bold font-mono ${
+                                            results.summary.total_threats > 0
+                                                ? 'text-rose-300'
+                                                : 'text-emerald-300'
+                                        }`}
+                                    >
+                                        {results.summary.total_threats}
+                                    </span>
+                                </div>
+                                <div
+                                    className={`p-5 border rounded-2xl ${
+                                        results.summary.brute_force_alerts?.length > 0
+                                            ? 'bg-amber-950/35 border-amber-500/45'
+                                            : 'bg-slate-950/80 border-slate-800'
+                                    }`}
+                                >
+                                    <span className="text-xs uppercase font-mono text-slate-400 block mb-1">
+                                        Brute-Force Alerts
+                                    </span>
+                                    <span
+                                        className={`text-3xl font-bold font-mono ${
+                                            results.summary.brute_force_alerts?.length > 0
+                                                ? 'text-amber-300'
+                                                : 'text-slate-300'
+                                        }`}
+                                    >
+                                        {results.summary.brute_force_alerts?.length || 0}
+                                    </span>
+                                </div>
+                            </div>
+
+                            {/* Brute-Force Banner */}
+                            {results.summary.brute_force_alerts?.length > 0 && (
+                                <div className="p-5 bg-amber-950/30 border border-amber-500/45 rounded-2xl">
+                                    <div className="flex items-center gap-2 mb-3">
+                                        <Flame className="w-5 h-5 text-amber-300" aria-hidden="true" />
+                                        <h2 className="text-sm font-bold text-amber-300 uppercase tracking-wider font-mono">
+                                            Authentication Anomaly Alert
+                                        </h2>
+                                    </div>
+                                    <div className="space-y-2">
+                                        {results.summary.brute_force_alerts.map((alert, idx) => (
+                                            <div
+                                                key={idx}
+                                                className="p-3 bg-slate-900/90 rounded-xl border border-amber-500/25 text-xs font-mono text-amber-100 flex items-center justify-between gap-2"
+                                            >
+                                                <span>
+                                                    Host <strong className="text-white underline">{alert.ip}</strong>{' '}
+                                                    generated {alert.failed_attempts} failed attempts (
+                                                    {alert.assessment}).
                                                 </span>
                                                 <button
-                                                    onClick={() => copyToClipboard(item.ip, `ip-${idx}`)}
-                                                    className="text-slate-500 hover:text-white"
-                                                    title="Copy IP"
+                                                    type="button"
+                                                    onClick={() => copyToClipboard(alert.ip, `bf-ip-${idx}`)}
+                                                    aria-label={`Copy ${alert.ip}`}
+                                                    className="text-slate-300 hover:text-white shrink-0"
                                                 >
-                                                    {copiedKey === `ip-${idx}` ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                                                    {copiedKey === `bf-ip-${idx}` ? (
+                                                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                                    ) : (
+                                                        <Copy className="w-3.5 h-3.5" />
+                                                    )}
                                                 </button>
                                             </div>
-                                        </div>
-                                    ))
-                                ) : (
-                                    <span className="text-xs text-slate-500 font-mono italic">No distinct source IPs identified</span>
-                                )}
-                            </div>
-                        </div>
-
-                        {/* Detected Threat Signatures */}
-                        <div className="p-6 bg-slate-950/80 border border-slate-800 rounded-2xl">
-                            <div className="flex items-center justify-between mb-4">
-                                <h4 className="text-base font-bold text-white font-mono flex items-center gap-2">
-                                    <ShieldAlert className="w-4 h-4 text-emerald-400" />
-                                    Detected Attack Signatures
-                                </h4>
-                                <span className="text-xs font-mono text-slate-500">{Object.keys(results.summary.threat_distribution).length} Signatures</span>
-                            </div>
-                            <div className="space-y-2 max-h-52 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-slate-800">
-                                {Object.entries(results.summary.threat_distribution).length > 0 ? (
-                                    Object.entries(results.summary.threat_distribution).map(([threat, count], idx) => (
-                                        <div key={idx} className="flex justify-between items-center p-3 bg-slate-900/90 rounded-xl border border-slate-800 text-xs">
-                                            <span className="text-red-300 font-mono font-medium">{threat}</span>
-                                            <span className="font-mono text-red-400 font-bold bg-red-500/10 border border-red-500/20 px-2 py-0.5 rounded">
-                                                {count} matches
-                                            </span>
-                                        </div>
-                                    ))
-                                ) : (
-                                    <span className="text-xs text-slate-500 font-mono italic">No known attack signatures triggered</span>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-
-                    {/* Triaged Security Events Stream */}
-                    <div className="p-6 bg-slate-950/80 border border-slate-800 rounded-2xl shadow-xl">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-                            <div className="flex items-center gap-2">
-                                <Activity className="w-5 h-5 text-emerald-400" />
-                                <h4 className="text-base font-bold text-white font-mono">Triaged Security Event Feed</h4>
-                            </div>
-                            <div className="relative w-full sm:w-64">
-                                <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                                    <Search className="w-3.5 h-3.5 text-slate-500" />
-                                </div>
-                                <input
-                                    type="text"
-                                    value={searchFilter}
-                                    onChange={(e) => setSearchFilter(e.target.value)}
-                                    placeholder="Filter triage feed..."
-                                    className="w-full pl-9 pr-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
-                                />
-                            </div>
-                        </div>
-
-                        <div className="space-y-2.5 max-h-96 overflow-y-auto pr-2 scrollbar-thin scrollbar-thumb-slate-800">
-                            {filteredEvents.length > 0 ? (
-                                filteredEvents.map((event, idx) => (
-                                    <div key={idx} className="p-3.5 bg-slate-900/90 border border-slate-800 rounded-xl flex flex-col gap-1.5 text-xs hover:border-slate-700 transition-colors">
-                                        <div className="flex justify-between items-center">
-                                            <div className="flex items-center gap-2">
-                                                <span className="px-2 py-0.5 bg-slate-950 border border-slate-800 text-slate-400 font-mono font-bold rounded text-[10px]">
-                                                    LINE {event.line}
-                                                </span>
-                                                <span className="font-bold text-red-400 font-mono">{event.threat}</span>
-                                            </div>
-                                            <span className={`px-2.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${event.severity?.toLowerCase() === 'high' || event.severity?.toLowerCase() === 'critical'
-                                                ? 'bg-red-500/10 text-red-300 border-red-500/30'
-                                                : event.severity?.toLowerCase() === 'medium'
-                                                    ? 'bg-yellow-500/10 text-yellow-300 border-yellow-500/30'
-                                                    : 'bg-blue-500/10 text-blue-300 border-blue-500/30'
-                                                }`}>
-                                                {event.severity}
-                                            </span>
-                                        </div>
-                                        <div className="bg-slate-950/80 p-2 rounded-lg border border-slate-800/80 font-mono text-slate-300 text-[11px] break-all leading-relaxed">
-                                            {event.raw}
-                                        </div>
+                                        ))}
                                     </div>
-                                ))
-                            ) : (
-                                <div className="text-center py-10 text-slate-500 font-mono text-xs">
-                                    No events match the specified filter criteria.
                                 </div>
                             )}
-                        </div>
-                    </div>
-                </motion.div>
-            )}
-        </div>
+
+                            {/* Top IPs & Signatures */}
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                                <div className="p-5 bg-slate-950/80 border border-slate-800 rounded-2xl">
+                                    <div className="flex items-center justify-between mb-3.5">
+                                        <h2 className="text-base font-bold text-white flex items-center gap-2">
+                                            <Server className="w-4 h-4 text-emerald-300" aria-hidden="true" />
+                                            Top Offending Source IPs
+                                        </h2>
+                                        <span className="text-xs font-mono text-slate-400">
+                                            {results.summary.top_source_ips.length} IPs
+                                        </span>
+                                    </div>
+                                    <div className="space-y-2 max-h-52 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-slate-700">
+                                        {results.summary.top_source_ips.length > 0 ? (
+                                            results.summary.top_source_ips.map((item, idx) => (
+                                                <div
+                                                    key={idx}
+                                                    className="flex justify-between items-center p-3 bg-slate-900/90 rounded-xl border border-slate-800 font-mono text-xs"
+                                                >
+                                                    <div className="flex items-center gap-2">
+                                                        <span
+                                                            className="w-2 h-2 rounded-full bg-rose-400"
+                                                            aria-hidden="true"
+                                                        />
+                                                        <span className="text-white font-semibold">{item.ip}</span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="px-2 py-0.5 bg-rose-500/10 text-rose-200 border border-rose-500/30 rounded text-[11px] font-bold">
+                                                            {item.count} events
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => copyToClipboard(item.ip, `ip-${idx}`)}
+                                                            aria-label={`Copy ${item.ip}`}
+                                                            className="text-slate-400 hover:text-white"
+                                                        >
+                                                            {copiedKey === `ip-${idx}` ? (
+                                                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                                            ) : (
+                                                                <Copy className="w-3.5 h-3.5" />
+                                                            )}
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            ))
+                                        ) : (
+                                            <span className="text-xs text-slate-400 font-mono italic">
+                                                No distinct source IPs identified.
+                                            </span>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="p-5 bg-slate-950/80 border border-slate-800 rounded-2xl">
+                                    <div className="flex items-center justify-between mb-3.5">
+                                        <h2 className="text-base font-bold text-white flex items-center gap-2">
+                                            <ShieldAlert className="w-4 h-4 text-emerald-300" aria-hidden="true" />
+                                            Detected Attack Signatures
+                                        </h2>
+                                        <span className="text-xs font-mono text-slate-400">
+                                            {Object.keys(results.summary.threat_distribution).length} signatures
+                                        </span>
+                                    </div>
+                                    <div className="space-y-2 max-h-52 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-slate-700">
+                                        {Object.entries(results.summary.threat_distribution).length > 0 ? (
+                                            Object.entries(results.summary.threat_distribution).map(
+                                                ([threat, count], idx) => (
+                                                    <div
+                                                        key={idx}
+                                                        className="flex justify-between items-center p-3 bg-slate-900/90 rounded-xl border border-slate-800 text-xs gap-2"
+                                                    >
+                                                        <span className="text-rose-200 font-mono font-medium">
+                                                            {threat}
+                                                        </span>
+                                                        <span className="font-mono text-rose-300 font-bold bg-rose-500/10 border border-rose-500/30 px-2 py-0.5 rounded shrink-0">
+                                                            {count} matches
+                                                        </span>
+                                                    </div>
+                                                )
+                                            )
+                                        ) : (
+                                            <span className="text-xs text-slate-400 font-mono italic">
+                                                No known attack signatures triggered.
+                                            </span>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Triaged Events Stream */}
+                            <div className="p-5 bg-slate-950/80 border border-slate-800 rounded-2xl">
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                                    <h2 className="text-base font-bold text-white flex items-center gap-2">
+                                        <Activity className="w-5 h-5 text-emerald-300" aria-hidden="true" />
+                                        Triaged Security Event Feed
+                                    </h2>
+                                    <div className="flex items-center gap-2 w-full sm:w-auto">
+                                        <div className="relative flex-1 sm:w-64">
+                                            <label htmlFor="event-filter" className="sr-only">
+                                                Filter triaged events
+                                            </label>
+                                            <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+                                                <Search className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                                            </div>
+                                            <input
+                                                id="event-filter"
+                                                type="text"
+                                                value={searchFilter}
+                                                onChange={(e) => setSearchFilter(e.target.value)}
+                                                placeholder="Filter by threat, severity, line..."
+                                                className="w-full pl-9 pr-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono text-white placeholder-slate-400 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/30"
+                                            />
+                                        </div>
+                                        {searchFilter && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setSearchFilter('')}
+                                                aria-label="Reset filter"
+                                                className="p-1.5 text-slate-300 hover:text-white bg-slate-900 border border-slate-700 rounded-lg"
+                                            >
+                                                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-slate-700">
+                                    {filteredEvents.length > 0 ? (
+                                        filteredEvents.map((event, idx) => (
+                                            <div
+                                                key={idx}
+                                                className="p-3.5 bg-slate-900/90 border border-slate-800 rounded-xl flex flex-col gap-2 text-xs hover:border-slate-600 transition-colors"
+                                            >
+                                                <div className="flex flex-wrap justify-between items-center gap-2">
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="px-2 py-0.5 bg-slate-950 border border-slate-700 text-slate-300 font-mono font-bold rounded text-[11px]">
+                                                            LINE {event.line}
+                                                        </span>
+                                                        <span className="font-bold text-rose-300 font-mono">
+                                                            {event.threat}
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <span
+                                                            className={`px-2.5 py-0.5 rounded text-[11px] font-mono font-bold uppercase border ${
+                                                                event.severity?.toLowerCase() === 'high' ||
+                                                                event.severity?.toLowerCase() === 'critical'
+                                                                    ? 'bg-rose-500/10 text-rose-200 border-rose-500/35'
+                                                                    : event.severity?.toLowerCase() === 'medium'
+                                                                      ? 'bg-amber-500/10 text-amber-200 border-amber-500/35'
+                                                                      : 'bg-sky-500/10 text-sky-200 border-sky-500/35'
+                                                            }`}
+                                                        >
+                                                            {event.severity}
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => copyToClipboard(event.raw, `evt-${idx}`)}
+                                                            aria-label={`Copy line ${event.line}`}
+                                                            className="text-slate-400 hover:text-white"
+                                                        >
+                                                            {copiedKey === `evt-${idx}` ? (
+                                                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                                            ) : (
+                                                                <Copy className="w-3.5 h-3.5" />
+                                                            )}
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                                <div className="bg-slate-950/80 p-2.5 rounded-lg border border-slate-800 font-mono text-slate-200 text-[11px] break-all leading-relaxed">
+                                                    {event.raw}
+                                                </div>
+                                            </div>
+                                        ))
+                                    ) : (
+                                        <p className="text-center py-8 text-slate-400 font-mono text-xs">
+                                            No events match the current filter.
+                                        </p>
+                                    )}
+                                </div>
+                            </div>
+                        </motion.div>
+                    )}
+                </AnimatePresence>
+            </div>
+        </section>
     );
 }
