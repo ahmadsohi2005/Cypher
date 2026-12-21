@@ -1,73 +1,163 @@
-import React, { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { History, X, Clock, Inbox } from 'lucide-react';
 
 const MODULE_COLORS = {
-    'Network': 'bg-blue-500/10 text-blue-400 border-blue-500/20',
-    'OSINT': 'bg-purple-500/10 text-purple-400 border-purple-500/20',
-    'Log Analyzer': 'bg-red-500/10 text-red-400 border-red-500/20',
-    'URL Scanner': 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20',
+    'Network': 'bg-blue-500/15 text-blue-300 border-blue-400/35',
+    'OSINT': 'bg-purple-500/15 text-purple-300 border-purple-400/35',
+    'Log Analyzer': 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35',
+    'URL Scanner': 'bg-rose-500/15 text-rose-300 border-rose-400/35',
 };
 
-// Added a default fallback of "history = []" so it never crashes if data is null
+const FILTER_TABS = ['all', 'network', 'osint', 'log analyzer', 'url scanner'];
+
 export default function ActivitySidebar({ isOpen, onClose, history = [] }) {
     const [filter, setFilter] = useState('all');
 
-    // Make absolutely sure safeHistory is an array before trying to filter or map it
+    useEffect(() => {
+        if (!isOpen) return;
+        const handleKeyDown = (e) => {
+            if (e.key === 'Escape' && onClose) {
+                onClose();
+            }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [isOpen, onClose]);
+
     const safeHistory = Array.isArray(history) ? history : [];
 
-    const filteredHistory = filter === 'all'
-        ? safeHistory
-        : safeHistory.filter(item => item.module.toLowerCase() === filter.toLowerCase());
+    const filteredHistory =
+        filter === 'all'
+            ? safeHistory
+            : safeHistory.filter((item) => item.module?.toLowerCase() === filter.toLowerCase());
 
     const formatTime = (isoString) => {
+        if (!isoString) return '--:--';
         const date = new Date(isoString);
+        if (Number.isNaN(date.getTime())) return '--:--';
         return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     };
 
     return (
         <>
-            {isOpen && <div onClick={onClose} className="fixed inset-0 bg-black/60 backdrop-blur-sm z-40 transition-opacity" />}
+            {isOpen && (
+                <div
+                    aria-hidden="true"
+                    onClick={onClose}
+                    className="fixed inset-0 bg-black/65 backdrop-blur-sm z-40 transition-opacity"
+                />
+            )}
 
-            <aside className={`fixed top-0 left-0 h-full w-80 sm:w-96 bg-slate-950 border-r border-slate-800 z-50 transform transition-transform duration-300 ease-in-out flex flex-col ${isOpen ? 'translate-x-0' : '-translate-x-full'}`}>
-
-                <div className="p-4 border-b border-slate-800 flex items-center justify-between">
-                    <div>
-                        <h3 className="text-lg font-bold text-white">Investigation History</h3>
-                        <p className="text-xs text-slate-500">Recent scans and diagnostic events</p>
+            <aside
+                aria-label="Investigation history"
+                aria-hidden={!isOpen}
+                className={`fixed top-0 left-0 h-full w-80 sm:w-96 bg-slate-950/92 backdrop-blur-2xl border-r border-slate-800/90 shadow-[0_0_50px_rgba(0,0,0,0.65)] z-50 transform transition-transform duration-300 ease-in-out flex flex-col ${
+                    isOpen ? 'translate-x-0' : '-translate-x-full'
+                }`}
+            >
+                {/* Header */}
+                <div className="p-4 sm:p-5 border-b border-slate-800/80 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-blue-500/15 border border-blue-400/35 flex items-center justify-center shrink-0">
+                            <History className="w-4 h-4 text-blue-300" aria-hidden="true" />
+                        </div>
+                        <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                                <h2 className="text-base font-bold text-white truncate">
+                                    Investigation History
+                                </h2>
+                                <span className="px-2 py-0.5 text-[11px] font-mono rounded-full bg-slate-900 border border-slate-700 text-slate-300">
+                                    {filteredHistory.length}
+                                </span>
+                            </div>
+                            <p className="text-xs text-slate-400 truncate">
+                                Recent scans and diagnostic events
+                            </p>
+                        </div>
                     </div>
-                    <button onClick={onClose} className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors">✕</button>
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        aria-label="Close investigation history"
+                        className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 shrink-0"
+                    >
+                        <X className="w-4 h-4" aria-hidden="true" />
+                    </button>
                 </div>
 
-                <div className="flex gap-1.5 p-3 border-b border-slate-800/80 overflow-x-auto text-xs">
-                    {['all', 'network', 'osint', 'log analyzer', 'url scanner'].map((tab) => (
-                        <button
-                            key={tab}
-                            onClick={() => setFilter(tab)}
-                            className={`px-2.5 py-1 rounded-md capitalize whitespace-nowrap transition-colors ${filter === tab ? 'bg-blue-600 text-white font-medium' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}
-                        >
-                            {tab}
-                        </button>
-                    ))}
+                {/* Filter Tabs */}
+                <div
+                    role="tablist"
+                    aria-label="Filter history by module"
+                    className="flex gap-1.5 p-3 border-b border-slate-800/80 overflow-x-auto scrollbar-none text-xs"
+                >
+                    {FILTER_TABS.map((tab) => {
+                        const isActive = filter === tab;
+                        return (
+                            <button
+                                key={tab}
+                                type="button"
+                                role="tab"
+                                aria-selected={isActive}
+                                onClick={() => setFilter(tab)}
+                                className={`px-3 py-1.5 rounded-lg capitalize whitespace-nowrap transition-all border focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                                    isActive
+                                        ? 'bg-blue-600/25 text-blue-200 border-blue-400/50 font-semibold'
+                                        : 'bg-slate-900/80 text-slate-300 border-slate-800 hover:bg-slate-800 hover:text-white'
+                                }`}
+                            >
+                                {tab}
+                            </button>
+                        );
+                    })}
                 </div>
 
-                <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+                {/* Activity List */}
+                <div className="flex-1 overflow-y-auto p-3 space-y-2.5 scrollbar-thin scrollbar-thumb-slate-800">
                     {filteredHistory.length === 0 ? (
-                        <div className="text-center py-16 text-slate-600 text-sm">No activity recorded yet.</div>
+                        <div className="flex flex-col items-center justify-center text-center py-20 px-4 text-slate-400">
+                            <div className="w-11 h-11 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center mb-3">
+                                <Inbox className="w-5 h-5 text-slate-500" aria-hidden="true" />
+                            </div>
+                            <p className="text-sm font-medium text-slate-300">No activity recorded</p>
+                            <p className="text-xs text-slate-500 mt-1">
+                                {filter === 'all'
+                                    ? 'Run a scan in any module to populate your timeline.'
+                                    : `No events logged for ${filter} yet.`}
+                            </p>
+                        </div>
                     ) : (
-                        filteredHistory.map((item) => (
-                            <div key={item.id} className="p-3 bg-slate-900/90 border border-slate-800 rounded-lg">
-                                <div className="flex items-center justify-between mb-1.5">
-                                    <span className={`text-[10px] font-mono px-2 py-0.5 rounded border uppercase font-semibold ${MODULE_COLORS[item.module] || 'bg-slate-800 text-slate-300'}`}>
+                        filteredHistory.map((item, idx) => (
+                            <article
+                                key={item.id ?? `${item.module}-${idx}`}
+                                className="p-3.5 bg-slate-900/80 hover:bg-slate-900 border border-slate-800 hover:border-slate-700 rounded-xl transition-colors"
+                            >
+                                <div className="flex items-center justify-between gap-2 mb-2">
+                                    <span
+                                        className={`text-[10px] font-mono px-2 py-0.5 rounded-md border uppercase font-semibold ${
+                                            MODULE_COLORS[item.module] ||
+                                            'bg-slate-800 text-slate-200 border-slate-700'
+                                        }`}
+                                    >
                                         {item.module}
                                     </span>
-                                    <span className="text-[11px] text-slate-500 font-mono">
+                                    <span className="text-[11px] text-slate-400 font-mono inline-flex items-center gap-1 shrink-0">
+                                        <Clock className="w-3 h-3 text-slate-500" aria-hidden="true" />
                                         {formatTime(item.created_at)}
                                     </span>
                                 </div>
-                                <div className="text-sm font-semibold text-slate-200 truncate">
-                                    {item.action}: <span className="font-mono font-normal text-slate-400">{item.target}</span>
+                                <div className="text-sm font-semibold text-slate-100 truncate">
+                                    {item.action}:{' '}
+                                    <span className="font-mono font-normal text-slate-300">
+                                        {item.target}
+                                    </span>
                                 </div>
-                                <p className="text-xs text-slate-500 mt-1 truncate">{item.summary}</p>
-                            </div>
+                                {item.summary && (
+                                    <p className="text-xs text-slate-400 mt-1 line-clamp-2 leading-relaxed">
+                                        {item.summary}
+                                    </p>
+                                )}
+                            </article>
                         ))
                     )}
                 </div>
