@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import apiClient from '../utils/apiClient';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -50,54 +50,71 @@ Aug 19 12:00:04 edge-fw kernel: [UFW BLOCK] IN=eth0 OUT= MAC=00:1a:2b:3c:4d:5e S
 };
 
 export default function LogAnalyzer() {
-    const [rawLogs, setRawLogs] = useState('');
+    const [hasRawLogs, setHasRawLogs] = useState(false);
+    const [hasSelectedFile, setHasSelectedFile] = useState(false);
     const [uploadedFileMeta, setUploadedFileMeta] = useState(null);
     const [loading, setLoading] = useState(false);
     const [results, setResults] = useState(null);
     const [error, setError] = useState('');
     const [copiedKey, setCopiedKey] = useState(null);
     const [searchFilter, setSearchFilter] = useState('');
+    const [lineCount, setLineCount] = useState(0);
     const fileInputRef = useRef(null);
+    const textAreaRef = useRef(null);
+    const selectedFileRef = useRef(null);
+    const lineCountTimerRef = useRef(null);
 
-    const copyToClipboard = (text, key) => {
-        if (!text) return;
-        const formatted = typeof text === 'object' ? JSON.stringify(text, null, 2) : String(text);
-        navigator.clipboard.writeText(formatted);
-        setCopiedKey(key);
-        setTimeout(() => setCopiedKey(null), 2000);
+    useEffect(() => {
+        return () => clearTimeout(lineCountTimerRef.current);
+    }, []);
+
+    const handleRawLogsChange = (value) => {
+        selectedFileRef.current = null;
+        setHasSelectedFile(false);
+        setUploadedFileMeta(null);
+        setHasRawLogs(Boolean(value.trim()));
+        clearTimeout(lineCountTimerRef.current);
+        lineCountTimerRef.current = setTimeout(() => {
+            setLineCount(value ? value.split(/\r\n|\r|\n/).length : 0);
+        }, 250);
     };
 
-    // Fast, non-blocking binary chunked Base64 encoder (prevents UI freeze on large files)
-    const fastBase64Encode = (str) => {
+    const copyToClipboard = async (text, key) => {
+        if (!text) return;
+        const formatted = typeof text === 'object' ? JSON.stringify(text, null, 2) : String(text);
         try {
-            const bytes = new TextEncoder().encode(str);
-            let binary = '';
-            const len = bytes.byteLength;
-            const chunkSize = 8192;
-            for (let i = 0; i < len; i += chunkSize) {
-                binary += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + chunkSize, len)));
-            }
-            return btoa(binary);
-        } catch {
-            return btoa(unescape(encodeURIComponent(str.slice(0, 50000))));
+            await navigator.clipboard.writeText(formatted);
+            setCopiedKey(key);
+            setTimeout(() => setCopiedKey(null), 2000);
+        } catch (clipboardError) {
+            setError(`Could not copy to clipboard: ${clipboardError.message}`);
         }
     };
 
     const handleAnalyze = async (e) => {
         if (e) e.preventDefault();
-        if (!rawLogs.trim() || loading) return;
+        const pastedLogs = textAreaRef.current?.value || '';
+        if ((!selectedFileRef.current && !pastedLogs.trim()) || loading) return;
 
         setLoading(true);
         setError('');
-        setResults(null);
 
         try {
-            const encodedLogs = fastBase64Encode(rawLogs);
-            const res = await apiClient.post('/api/logs/analyze', {
-                raw_logs: encodedLogs,
-                is_encoded: true,
+            const upload = selectedFileRef.current || new File(
+                [pastedLogs],
+                'pasted-logs.txt',
+                { type: 'text/plain' }
+            );
+            const formData = new FormData();
+            formData.append('upload', upload, upload.name);
+            const res = await apiClient.post('/api/logs/analyze', formData, {
+                headers: { 'Content-Type': 'multipart/form-data' },
+                timeout: 120000,
             });
             setResults(res.data);
+            setUploadedFileMeta((current) =>
+                current ? { ...current, lines: res.data.summary.total_lines } : current
+            );
             saveActivity({
                 module: 'Log Analyzer',
                 action: 'Log Analysis',
@@ -119,24 +136,28 @@ export default function LogAnalyzer() {
     const handleFileUpload = (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
-
-        const reader = new FileReader();
-        reader.onload = (event) => {
-            const text = event.target?.result || '';
-            setRawLogs(text);
-            setError('');
-            setResults(null);
-            setUploadedFileMeta({
-                name: file.name,
-                size: `${(file.size / 1024).toFixed(1)} KB`,
-                lines: text.split('\n').length,
-            });
-        };
-        reader.readAsText(file);
+        selectedFileRef.current = file;
+        setHasSelectedFile(true);
+        if (textAreaRef.current) textAreaRef.current.value = '';
+        setHasRawLogs(false);
+        setLineCount(0);
+        clearTimeout(lineCountTimerRef.current);
+        setError('');
+        setResults(null);
+        setUploadedFileMeta({
+            name: file.name,
+            size: `${(file.size / 1024).toFixed(1)} KB`,
+            lines: null,
+        });
     };
 
     const handleClear = () => {
-        setRawLogs('');
+        selectedFileRef.current = null;
+        setHasSelectedFile(false);
+        if (textAreaRef.current) textAreaRef.current.value = '';
+        setHasRawLogs(false);
+        setLineCount(0);
+        clearTimeout(lineCountTimerRef.current);
         setUploadedFileMeta(null);
         setResults(null);
         setError('');
@@ -145,13 +166,17 @@ export default function LogAnalyzer() {
     };
 
     const loadPreset = (presetKey) => {
-        setRawLogs(PRESETS[presetKey]);
+        selectedFileRef.current = null;
+        setHasSelectedFile(false);
+        const preset = PRESETS[presetKey];
+        if (textAreaRef.current) textAreaRef.current.value = preset;
+        setHasRawLogs(true);
+        setLineCount(preset.split(/\r\n|\r|\n/).length);
+        clearTimeout(lineCountTimerRef.current);
         setUploadedFileMeta(null);
         setError('');
         setResults(null);
     };
-
-    const lineCount = rawLogs.trim() ? rawLogs.trim().split('\n').length : 0;
 
     const filteredEvents =
         results?.flagged_events?.filter((event) => {
@@ -220,6 +245,7 @@ export default function LogAnalyzer() {
                         <button
                             type="button"
                             onClick={() => loadPreset('web')}
+                            disabled={loading}
                             className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-200 hover:text-white text-xs font-mono rounded-lg border border-slate-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                         >
                             Web Attacks
@@ -227,6 +253,7 @@ export default function LogAnalyzer() {
                         <button
                             type="button"
                             onClick={() => loadPreset('auth')}
+                            disabled={loading}
                             className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-200 hover:text-white text-xs font-mono rounded-lg border border-slate-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                         >
                             SSH Brute Force
@@ -234,6 +261,7 @@ export default function LogAnalyzer() {
                         <button
                             type="button"
                             onClick={() => loadPreset('windows')}
+                            disabled={loading}
                             className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-200 hover:text-white text-xs font-mono rounded-lg border border-slate-700 transition-colors inline-flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                         >
                             <Monitor className="w-3.5 h-3.5 text-cyan-300" aria-hidden="true" />
@@ -242,6 +270,7 @@ export default function LogAnalyzer() {
                         <button
                             type="button"
                             onClick={() => loadPreset('firewall')}
+                            disabled={loading}
                             className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-200 hover:text-white text-xs font-mono rounded-lg border border-slate-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                         >
                             Firewall Drops
@@ -255,20 +284,23 @@ export default function LogAnalyzer() {
                             type="file"
                             accept=".log,.txt,.csv,.xml,.evtx"
                             onChange={handleFileUpload}
+                            disabled={loading}
                             className="sr-only"
                         />
                         <button
                             type="button"
                             onClick={() => fileInputRef.current?.click()}
+                            disabled={loading}
                             className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-xs font-mono font-medium rounded-lg text-slate-200 border border-slate-700 hover:border-emerald-400/50 transition-all inline-flex items-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                         >
                             <Upload className="w-3.5 h-3.5 text-emerald-300" aria-hidden="true" />
                             <span>Upload File</span>
                         </button>
-                        {(rawLogs || results) && (
+                        {(hasRawLogs || uploadedFileMeta || results) && (
                             <button
                                 type="button"
                                 onClick={handleClear}
+                                disabled={loading}
                                 className="px-3 py-1.5 bg-slate-900 hover:bg-rose-950/40 text-slate-300 hover:text-rose-200 text-xs font-mono rounded-lg border border-slate-700 hover:border-rose-500/40 transition-colors inline-flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
                             >
                                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -287,8 +319,10 @@ export default function LogAnalyzer() {
                         <div className="flex items-center gap-2">
                             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
                             <span>
-                                Loaded: <strong>{uploadedFileMeta.name}</strong> ({uploadedFileMeta.size} •{' '}
-                                {uploadedFileMeta.lines.toLocaleString()} lines)
+                                Loaded: <strong>{uploadedFileMeta.name}</strong> ({uploadedFileMeta.size}
+                                {uploadedFileMeta.lines != null
+                                    ? ` • ${uploadedFileMeta.lines.toLocaleString()} lines`
+                                    : ''})
                             </span>
                         </div>
                         <span className="text-[11px] bg-emerald-500/20 px-2 py-0.5 rounded font-bold">
@@ -309,8 +343,8 @@ export default function LogAnalyzer() {
                         </div>
                         <textarea
                             id="raw-logs-input"
-                            value={rawLogs}
-                            onChange={(e) => setRawLogs(e.target.value)}
+                            ref={textAreaRef}
+                            onChange={(e) => handleRawLogsChange(e.target.value)}
                             placeholder="Paste raw log lines (Windows Events / Nginx / Apache / SSH / Syslog / UFW) or upload a .log file..."
                             rows={7}
                             aria-describedby="log-input-hint"
@@ -318,14 +352,14 @@ export default function LogAnalyzer() {
                             className="w-full p-4 bg-slate-900/90 border border-slate-700 rounded-xl font-mono text-xs sm:text-sm text-slate-100 placeholder-slate-400 focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/30 focus:outline-none scrollbar-thin scrollbar-thumb-slate-700 transition-all leading-relaxed disabled:opacity-50"
                         />
                         <p id="log-input-hint" className="mt-1 text-xs text-slate-400">
-                            Supports .log, .txt, .csv, .xml, and .evtx text exports.
+                            Supports UTF-8/UTF-16 text, Event Viewer XML, and binary .evtx exports (up to 25 MB).
                         </p>
                     </div>
 
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                         <button
                             type="submit"
-                            disabled={loading || !rawLogs.trim()}
+                            disabled={loading || (!hasSelectedFile && !hasRawLogs)}
                             className="flex-1 py-3 bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white font-semibold rounded-xl shadow-[0_8px_24px_rgba(16,185,129,0.28)] disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 transition-all flex items-center justify-center gap-2 text-sm"
                         >
                             <Zap className="w-4 h-4" aria-hidden="true" />
@@ -375,7 +409,7 @@ export default function LogAnalyzer() {
                         </motion.div>
                     )}
 
-                    {results && !loading && (
+                    {results && (
                         <motion.div
                             key="results"
                             initial={{ opacity: 0, y: 12 }}
@@ -499,7 +533,7 @@ export default function LogAnalyzer() {
                             )}
 
                             {/* Top IPs & Signatures */}
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
                                 <div className="p-5 bg-slate-950/80 border border-slate-800 rounded-2xl">
                                     <div className="flex items-center justify-between mb-3.5">
                                         <h2 className="text-base font-bold text-white flex items-center gap-2">
@@ -546,6 +580,37 @@ export default function LogAnalyzer() {
                                         ) : (
                                             <span className="text-xs text-slate-400 font-mono italic">
                                                 No distinct source IPs identified.
+                                            </span>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="p-5 bg-slate-950/80 border border-slate-800 rounded-2xl">
+                                    <div className="flex items-center justify-between mb-3.5">
+                                        <h2 className="text-base font-bold text-white flex items-center gap-2">
+                                            <Server className="w-4 h-4 text-sky-300" aria-hidden="true" />
+                                            Top Destination IPs
+                                        </h2>
+                                        <span className="text-xs font-mono text-slate-400">
+                                            {results.summary.top_destination_ips?.length || 0} IPs
+                                        </span>
+                                    </div>
+                                    <div className="space-y-2 max-h-52 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-slate-700">
+                                        {results.summary.top_destination_ips?.length > 0 ? (
+                                            results.summary.top_destination_ips.map((item) => (
+                                                <div
+                                                    key={item.ip}
+                                                    className="flex justify-between items-center p-3 bg-slate-900/90 rounded-xl border border-slate-800 font-mono text-xs"
+                                                >
+                                                    <span className="text-white font-semibold">{item.ip}</span>
+                                                    <span className="px-2 py-0.5 bg-sky-500/10 text-sky-200 border border-sky-500/30 rounded text-[11px] font-bold">
+                                                        {item.count} events
+                                                    </span>
+                                                </div>
+                                            ))
+                                        ) : (
+                                            <span className="text-xs text-slate-400 font-mono italic">
+                                                No distinct destination IPs identified.
                                             </span>
                                         )}
                                     </div>
@@ -626,7 +691,7 @@ export default function LogAnalyzer() {
 
                                 <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-slate-700">
                                     {filteredEvents.length > 0 ? (
-                                        filteredEvents.map((event, idx) => (
+                                        filteredEvents.slice(0, 200).map((event, idx) => (
                                             <div
                                                 key={idx}
                                                 className="p-3.5 bg-slate-900/90 border border-slate-800 rounded-xl flex flex-col gap-2 text-xs hover:border-slate-600 transition-colors"
@@ -639,6 +704,11 @@ export default function LogAnalyzer() {
                                                         <span className="font-bold text-rose-300 font-mono">
                                                             {event.threat}
                                                         </span>
+                                                        {event.user && (
+                                                            <span className="text-slate-300 font-mono">
+                                                                User: {event.user}
+                                                            </span>
+                                                        )}
                                                     </div>
                                                     <div className="flex items-center gap-2">
                                                         <span
@@ -675,6 +745,12 @@ export default function LogAnalyzer() {
                                     ) : (
                                         <p className="text-center py-8 text-slate-400 font-mono text-xs">
                                             No events match the current filter.
+                                        </p>
+                                    )}
+                                    {filteredEvents.length > 200 && (
+                                        <p className="text-center text-xs text-slate-400 font-mono">
+                                            Showing 200 of {filteredEvents.length.toLocaleString()} matching detections.
+                                            Refine your filter to view the rest.
                                         </p>
                                     )}
                                 </div>

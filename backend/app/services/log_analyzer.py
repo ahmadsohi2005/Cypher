@@ -1,180 +1,613 @@
+import json
+import ipaddress
 import re
+import xml.etree.ElementTree as ET
 from collections import Counter
-from typing import List, Dict, Any
+from pathlib import Path
+from typing import Any
 
-# Web Application Signatures
+
 WEB_PATTERNS = {
-    "SQL Injection (SQLi)": re.compile(r"(union.*select|select.*from|or\s+1=1|'\s*or\s*'|--|\bexec\b|\bdrop\b)", re.IGNORECASE),
-    "Cross-Site Scripting (XSS)": re.compile(r"(<script|javascript:|onerror=|onload=|eval\(|<svg)", re.IGNORECASE),
-    "Path Traversal / LFI": re.compile(r"(\.\./\.\.|/etc/passwd|/proc/self|boot\.ini|win\.ini)", re.IGNORECASE),
-    "Automated Scanner Activity": re.compile(r"(nikto|sqlmap|gobuster|dirbuster|nmap|acunetix|wpscan|masscan)", re.IGNORECASE),
-    "Sensitive File Probing": re.compile(r"(\.env|\.git/|wp-config\.php|\.htaccess|backup\.sql|phpinfo\.php|shell\.php)", re.IGNORECASE),
+    "SQL Injection (SQLi)": re.compile(
+        r"(?:\bunion\s+(?:all\s+)?select\b|\b(?:or|and)\s+"
+        r"(?:['\"]?\w+['\"]?\s*=\s*['\"]?\w+|\d+\s*=\s*\d+)|"
+        r"\b(?:sleep|benchmark)\s*\(|;\s*(?:drop|delete|update|insert)\s+"
+        r"\b|(?:--|#)\s*$)",
+        re.IGNORECASE,
+    ),
+    "Cross-Site Scripting (XSS)": re.compile(
+        r"(?:<\s*script\b|javascript\s*:|\bon(?:error|load)\s*=|"
+        r"\beval\s*\(|<\s*svg\b[^>]*\bonload\s*=)",
+        re.IGNORECASE,
+    ),
+    "Path Traversal / LFI": re.compile(
+        r"(?:\.\.(?:[/\\]|%2f|%5c)|/etc/passwd|/proc/self|"
+        r"(?:boot|win)\.ini|%2e%2e)",
+        re.IGNORECASE,
+    ),
+    "Automated Scanner Activity": re.compile(
+        r"\b(?:nikto|sqlmap|gobuster|dirbuster|acunetix|wpscan|masscan)\b",
+        re.IGNORECASE,
+    ),
+    "Sensitive File Probing": re.compile(
+        r"(?:/(?:\.env|\.git(?:/|$)|wp-config\.php|\.htaccess|"
+        r"backup\.sql|phpinfo\.php|shell\.php)(?:[/?\s]|$))",
+        re.IGNORECASE,
+    ),
 }
 
-# Linux Auth & SSH Signatures
 AUTH_PATTERNS = {
-    "SSH Failed Login": re.compile(r"Failed password for (invalid user )?(?P<user>\S+) from (?P<ip>\S+) port \d+", re.IGNORECASE),
-    "SSH Accepted Login": re.compile(r"Accepted (password|publickey) for (?P<user>\S+) from (?P<ip>\S+) port \d+", re.IGNORECASE),
-    "SSH Invalid User Probing": re.compile(r"Invalid user (?P<user>\S+) from (?P<ip>\S+)", re.IGNORECASE),
-    "Sudo Command Execution": re.compile(r"sudo:\s+(?P<user>\S+) : TTY=\S+ ; COMMAND=(?P<cmd>.*)", re.IGNORECASE),
+    "SSH Failed Login": re.compile(
+        r"Failed password for (?:invalid user )?(?P<user>\S+) "
+        r"from (?P<ip>[0-9a-fA-F:.]+) port \d+",
+        re.IGNORECASE,
+    ),
+    "SSH Accepted Login": re.compile(
+        r"Accepted (?:password|publickey) for (?P<user>\S+) "
+        r"from (?P<ip>[0-9a-fA-F:.]+) port \d+",
+        re.IGNORECASE,
+    ),
+    "SSH Invalid User Probing": re.compile(
+        r"Invalid user (?P<user>\S+) from (?P<ip>[0-9a-fA-F:.]+)",
+        re.IGNORECASE,
+    ),
+    "Sudo Command Execution": re.compile(
+        r"sudo:\s+(?P<user>\S+) : TTY=\S+ ; PWD=.*? ; USER=(?P<target_user>\S+) ; COMMAND=(?P<cmd>.*)",
+        re.IGNORECASE,
+    ),
 }
 
-# Windows Event Log & Application Signatures
-WINDOWS_PATTERNS = {
-    "Windows Logon Failure (Event 4625)": re.compile(r"(Event\s*ID:?\s*4625|EventID=[\"']?4625[\"']?|An account failed to log on|Audit Failure.*(Logon|4625))", re.IGNORECASE),
-    "Windows Security Log Cleared (Event 1102/104)": re.compile(r"(Event\s*ID:?\s*(1102|104)|The audit log was cleared|Audit log cleared|Log clear event)", re.IGNORECASE),
-    "Windows New Service Installed (Event 7045)": re.compile(r"(Event\s*ID:?\s*7045|A service was installed in the system|Service Creation:?\s*\S+)", re.IGNORECASE),
-    "Windows User Account Created (Event 4720)": re.compile(r"(Event\s*ID:?\s*4720|A user account was created)", re.IGNORECASE),
-    "Windows Admin Group Modification (Event 4728/4732)": re.compile(r"(Event\s*ID:?\s*(4728|4732|4756)|A member was added to a security-enabled (global|local|universal) group)", re.IGNORECASE),
-    "Windows Process / LOLBin Execution (Event 4688)": re.compile(r"(Event\s*ID:?\s*4688.*(powershell|cmd\.exe|whoami|mimikatz|certutil|vssadmin|rundll32|psexec|net\.exe)|New Process Name:.*(powershell|cmd\.exe|whoami|mimikatz|certutil|vssadmin|rundll32))", re.IGNORECASE),
-    "Windows PowerShell Script Block (Event 4104)": re.compile(r"(Event\s*ID:?\s*4104|Script Block Text|Execute a Remote Command.*PowerShell)", re.IGNORECASE),
-    "Windows Successful Logon (Event 4624)": re.compile(r"(Event\s*ID:?\s*4624|EventID=[\"']?4624[\"']?|An account was successfully logged on)", re.IGNORECASE),
-    "Windows Application Crash / Exception": re.compile(r"(Faulting application name:|Exception code:\s*0x[0-9a-fA-F]+|Event\s*ID:?\s*1000.*Application Error|Windows Error Reporting.*Event\s*ID:?\s*1001)", re.IGNORECASE),
+WINDOWS_EVENT_RULES = {
+    "4625": ("Windows Logon Failure (Event 4625)", "Windows Authentication", "High"),
+    "1102": ("Windows Security Log Cleared (Event 1102/104)", "Windows Audit", "Critical"),
+    "104": ("Windows Security Log Cleared (Event 1102/104)", "Windows Audit", "Critical"),
+    "7045": ("Windows New Service Installed (Event 7045)", "Windows System", "High"),
+    "4697": ("Windows New Service Installed (Event 4697)", "Windows System", "High"),
+    "4720": ("Windows User Account Created (Event 4720)", "Windows Account Management", "High"),
+    "4728": ("Windows Admin Group Modification (Event 4728/4732/4756)", "Windows Account Management", "Critical"),
+    "4732": ("Windows Admin Group Modification (Event 4728/4732/4756)", "Windows Account Management", "Critical"),
+    "4756": ("Windows Admin Group Modification (Event 4728/4732/4756)", "Windows Account Management", "Critical"),
+    "4688": ("Windows Suspicious Process Execution (Event 4688)", "Windows Process", "High"),
+    "4104": ("Suspicious PowerShell Script Block (Event 4104)", "Windows PowerShell", "High"),
+    "4719": ("Windows Audit Policy Changed (Event 4719)", "Windows Audit", "High"),
+    "4698": ("Windows Scheduled Task Created (Event 4698)", "Windows Persistence", "High"),
+    "4740": ("Windows Account Locked Out (Event 4740)", "Windows Authentication", "Medium"),
 }
 
-# Network / Firewall Signatures
-FIREWALL_PATTERNS = {
-    "UFW/IPTables Blocked Inbound": re.compile(r"\[UFW BLOCK\]\s+IN=\S+.*SRC=(?P<ip>\S+).*DST=(?P<dst>\S+).*PROTO=(?P<proto>\S+).*DPT=(?P<port>\d+)", re.IGNORECASE),
-    "Generic Drop Event": re.compile(r"(DROP|DENY|REJECT)\s+.*SRC=(?P<ip>\S+)", re.IGNORECASE)
+WINDOWS_TEXT_RULES = {
+    "Windows Logon Failure (Event 4625)": re.compile(
+        r"(?:An account failed to log on|Audit Failure.{0,80}\bLogon\b)",
+        re.IGNORECASE,
+    ),
+    "Windows Security Log Cleared (Event 1102/104)": re.compile(
+        r"(?:The audit log was cleared|The system log file was cleared|"
+        r"\b(?:security|system)\s+log\s+(?:was\s+)?cleared\b)",
+        re.IGNORECASE,
+    ),
+    "Windows New Service Installed (Event 7045)": re.compile(
+        r"(?:A service was installed in the system|Service Creation:\s*\S+)",
+        re.IGNORECASE,
+    ),
+    "Windows User Account Created (Event 4720)": re.compile(
+        r"A user account was created",
+        re.IGNORECASE,
+    ),
+    "Windows Admin Group Modification (Event 4728/4732/4756)": re.compile(
+        r"A member was added to a security-enabled "
+        r"(?:global|local|universal) group",
+        re.IGNORECASE,
+    ),
 }
 
-# Combined Regex for Nginx/Apache standard logs
-APACHE_REGEX = re.compile(
-    r'(?P<ip>\S+)\s+\S+\s+\S+\s+\[(?P<timestamp>[^\]]+)\]\s+"(?P<method>\S+)\s+(?P<path>\S+)\s+\S+"\s+(?P<status>\d{3})\s+(?P<size>\S+)\s+"(?P<referrer>[^"]*)"\s+"(?P<user_agent>[^"]*)"'
+SUSPICIOUS_PROCESS = re.compile(
+    r"(?:powershell(?:\.exe)?|pwsh(?:\.exe)?|mimikatz|"
+    r"rundll32(?:\.exe)?|regsvr32(?:\.exe)?|mshta(?:\.exe)?|"
+    r"certutil(?:\.exe)?|bitsadmin(?:\.exe)?|psexec(?:\.exe)?|"
+    r"vssadmin(?:\.exe)?|wmic(?:\.exe)?\s+process)",
+    re.IGNORECASE,
+)
+SUSPICIOUS_SCRIPT = re.compile(
+    r"(?:-enc(?:odedcommand)?\b|frombase64string|downloadstring|"
+    r"invoke-expression|invoke-webrequest|iex\s*\(|"
+    r"new-object\s+net\.webclient|bitsadmin\s+/transfer)",
+    re.IGNORECASE,
 )
 
-def parse_and_analyze_logs(log_text: str) -> dict:
-    lines = log_text.strip().splitlines()
-    total_lines = len(lines)
-    
-    detected_threats = []
-    ip_counter = Counter()
-    status_counter = Counter()
-    threat_type_counter = Counter()
-    failed_auth_ips = Counter()
+APACHE_REGEX = re.compile(
+    r'(?P<ip>\S+)\s+\S+\s+\S+\s+\[(?P<timestamp>[^\]]+)\]\s+'
+    r'"(?P<method>\S+)\s+(?P<path>\S+)\s+\S+"\s+'
+    r'(?P<status>\d{3})\s+(?P<size>\S+)\s+"(?P<referrer>[^"]*)"'
+    r'\s+"(?P<user_agent>[^"]*)"'
+)
 
-    for idx, line in enumerate(lines, 1):
-        if not line.strip():
+EVENT_ID_REGEX = re.compile(
+    r"(?:\bEvent\s*ID|\bEventID|\bevent\.code)\s*[:=]?\s*[\"']?(\d+)",
+    re.IGNORECASE,
+)
+IPV4_OR_IPV6 = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"(?:\d{1,3}\.){3}\d{1,3}|"
+    r"(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}"
+    r")(?![A-Za-z0-9])"
+)
+SOURCE_IP_PATTERNS = (
+    re.compile(r"\bSRC(?:_IP)?\s*=\s*[\"']?(?P<ip>\S+)", re.IGNORECASE),
+    re.compile(
+        r"\b(?:Source(?:\s+Network)?\s+(?:Address|IP)|src_ip)\s*[:=]\s*"
+        r"[\"']?(?P<ip>[0-9a-fA-F:.]+)",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bfrom\s+(?P<ip>[0-9a-fA-F:.]+)\s+port\b", re.IGNORECASE),
+)
+DESTINATION_IP_PATTERNS = (
+    re.compile(r"\bDST(?:_IP)?\s*=\s*[\"']?(?P<ip>\S+)", re.IGNORECASE),
+    re.compile(
+        r"\b(?:Destination(?:\s+Network)?\s+(?:Address|IP)|dst_ip)\s*[:=]\s*"
+        r"[\"']?(?P<ip>[0-9a-fA-F:.]+)",
+        re.IGNORECASE,
+    ),
+)
+USER_FIELD_REGEX = re.compile(
+    r"(?<![A-Za-z0-9_])(?:Target\s*User\s*Name|Subject\s*User\s*Name|"
+    r"TargetUserName|SubjectUserName|Account\s*Name|User\s*Name|User)"
+    r"\s*[:=]\s*[\"']?([^,;\t\r\n\"']+)",
+    re.IGNORECASE,
+)
+FIREWALL_ACTION_REGEX = re.compile(
+    r"\b(?:UFW\s+BLOCK|DROP|DENY|REJECT|FIREWALL_BLOCKED)\b",
+    re.IGNORECASE,
+)
+
+
+def _local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _string_value(value: Any) -> str | None:
+    if value is None or isinstance(value, (dict, list)):
+        return None
+    text = str(value).strip()
+    return text if text else None
+
+
+def _flatten_json(value: Any, path: tuple[str, ...] = ()) -> dict[str, Any]:
+    flattened: dict[str, Any] = {}
+    if isinstance(value, dict):
+        for key, child in value.items():
+            flattened.update(_flatten_json(child, path + (str(key).lower(),)))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            flattened.update(_flatten_json(child, path + (str(index),)))
+    else:
+        flattened[".".join(path)] = value
+        if path:
+            flattened.setdefault(path[-1], value)
+    return flattened
+
+
+def _pick(flattened: dict[str, Any], *names: str) -> str | None:
+    for name in names:
+        value = _string_value(flattened.get(name.lower()))
+        if value:
+            return value
+    return None
+
+
+def _valid_ip(value: str | None) -> str | None:
+    if not value:
+        return None
+    candidate = value.strip().strip("[](),;\"'")
+    if candidate.lower() in {"-", "unknown", "none", "n/a", "127.0.0.1", "::1"}:
+        return None
+    if candidate.startswith("::ffff:"):
+        candidate = candidate[7:]
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
+
+
+def _ip_from_patterns(
+    text: str, patterns: tuple[re.Pattern[str], ...]
+) -> str | None:
+    for pattern in patterns:
+        match = pattern.search(text)
+        if match:
+            ip = _valid_ip(match.group("ip"))
+            if ip:
+                return ip
+    return None
+
+
+def _user_from_text(text: str) -> str | None:
+    context = re.split(r"\b(?:ProcessCommandLine|CommandLine)\s*[:=]", text, maxsplit=1, flags=re.IGNORECASE)[0]
+    match = USER_FIELD_REGEX.search(context)
+    if not match:
+        return None
+    user = match.group(1).strip()
+    return user if user.lower() not in {"-", "unknown", "n/a", "system"} else None
+
+
+def _normalize_json_record(data: Any, line_number: int, raw_text: str | None = None) -> dict[str, Any]:
+    flattened = _flatten_json(data)
+    source_ip = _valid_ip(
+        _pick(flattened, "source.ip", "source_ip", "src_ip", "src", "ipaddress")
+    )
+    destination_ip = _valid_ip(
+        _pick(flattened, "destination.ip", "destination_ip", "dst_ip", "dst")
+    )
+    event_id = _pick(flattened, "event.id", "event.code", "eventid", "event_id", "id")
+    user = _pick(
+        flattened,
+        "user.name",
+        "user",
+        "username",
+        "targetusername",
+        "subjectusername",
+        "accountname",
+        "account_name",
+    )
+    message = _pick(
+        flattened,
+        "message",
+        "event.action",
+        "event.original",
+        "renderinginfo.message",
+        "description",
+    )
+    provider = _pick(flattened, "provider.name", "provider", "event.provider")
+    channel = _pick(flattened, "channel", "log.channel", "event.channel")
+    computer = _pick(flattened, "computer", "host.name", "hostname")
+    timestamp = _pick(flattened, "timecreated.systemtime", "timestamp", "@timestamp", "time")
+
+    return {
+        "line": line_number,
+        "raw": (raw_text or message or json.dumps(data, ensure_ascii=False))[:500],
+        "message": message or "",
+        "source_ip": source_ip,
+        "destination_ip": destination_ip,
+        "user": user,
+        "event_id": event_id,
+        "timestamp": timestamp,
+        "provider": provider,
+        "channel": channel,
+        "computer": computer,
+        "searchable": " ".join(
+            _string_value(value) or "" for value in flattened.values()
+        ),
+    }
+
+
+def _xml_event_record(event: ET.Element, line_number: int) -> dict[str, Any]:
+    system: dict[str, str] = {}
+    event_data: dict[str, str] = {}
+    message_parts: list[str] = []
+
+    for element in event.iter():
+        name = _local_name(element.tag)
+        if name == "Provider":
+            system["provider"] = element.attrib.get("Name", "")
+        elif name == "EventID":
+            system["event_id"] = (element.text or "").strip()
+        elif name == "TimeCreated":
+            system["timestamp"] = element.attrib.get("SystemTime", "")
+        elif name in {"Channel", "Computer"}:
+            system[name.lower()] = (element.text or "").strip()
+        elif name == "Data":
+            key = element.attrib.get("Name", "").strip()
+            value = (element.text or "").strip()
+            if key and value:
+                event_data[key.lower()] = value
+        elif name == "Message" and element.text:
+            message_parts.append(element.text.strip())
+
+    values = {**system, **event_data}
+    message = " ".join(message_parts)
+    if not message:
+        message = " ".join(event_data.values())
+    return {
+        "line": line_number,
+        "raw": (message or ET.tostring(event, encoding="unicode"))[:500],
+        "message": message,
+        "source_ip": _valid_ip(
+            event_data.get("ipaddress")
+            or event_data.get("sourceip")
+            or event_data.get("source network address")
+        ),
+        "destination_ip": _valid_ip(
+            event_data.get("destinationip")
+            or event_data.get("destination network address")
+        ),
+        "user": (
+            event_data.get("targetusername")
+            or event_data.get("subjectusername")
+            or event_data.get("accountname")
+            or event_data.get("username")
+            or None
+        ),
+        "event_id": system.get("event_id") or None,
+        "timestamp": system.get("timestamp") or None,
+        "provider": system.get("provider") or None,
+        "channel": system.get("channel") or None,
+        "computer": system.get("computer") or None,
+        "searchable": " ".join(values.values()) + " " + message,
+    }
+
+
+def _parse_xml_events(text: str) -> list[dict[str, Any]] | None:
+    if not text.lstrip().startswith("<"):
+        return None
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+
+    event_elements = [
+        element for element in root.iter() if _local_name(element.tag) == "Event"
+    ]
+    if not event_elements:
+        return None
+    return [
+        _xml_event_record(event, index)
+        for index, event in enumerate(event_elements, start=1)
+    ]
+
+
+def _normalize_text_record(line: str, line_number: int) -> dict[str, Any]:
+    apache_match = APACHE_REGEX.match(line)
+    source_ip = _valid_ip(apache_match.group("ip")) if apache_match else None
+    if not source_ip:
+        source_ip = _ip_from_patterns(line, SOURCE_IP_PATTERNS)
+    destination_ip = _ip_from_patterns(line, DESTINATION_IP_PATTERNS)
+
+    event_id_match = EVENT_ID_REGEX.search(line)
+    user = _user_from_text(line)
+    for name, pattern in AUTH_PATTERNS.items():
+        auth_match = pattern.search(line)
+        if auth_match:
+            groups = auth_match.groupdict()
+            user = groups.get("user") or user
+            source_ip = _valid_ip(groups.get("ip")) or source_ip
+            break
+
+    provider_match = re.search(r"\bProvider(?:\s+Name)?\s*[:=]\s*([^,;\r\n]+)", line, re.IGNORECASE)
+    channel_match = re.search(r"\bChannel\s*[:=]\s*([^,;\r\n]+)", line, re.IGNORECASE)
+    computer_match = re.search(r"\bComputer\s*[:=]\s*([^,;\r\n]+)", line, re.IGNORECASE)
+    timestamp_match = re.match(
+        r"(\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?)",
+        line,
+    )
+
+    return {
+        "line": line_number,
+        "raw": line[:500],
+        "message": line,
+        "source_ip": source_ip,
+        "destination_ip": destination_ip,
+        "user": user,
+        "event_id": event_id_match.group(1) if event_id_match else None,
+        "timestamp": timestamp_match.group(1) if timestamp_match else None,
+        "provider": provider_match.group(1).strip() if provider_match else None,
+        "channel": channel_match.group(1).strip() if channel_match else None,
+        "computer": computer_match.group(1).strip() if computer_match else None,
+        "searchable": line,
+        "http_status": apache_match.group("status") if apache_match else None,
+    }
+
+
+def _add_detection(
+    detections: dict[str, dict[str, str]],
+    rule_id: str,
+    category: str,
+    severity: str,
+) -> None:
+    detections.setdefault(
+        rule_id,
+        {"threat": rule_id, "category": category, "severity": severity},
+    )
+
+
+def _detect_record(record: dict[str, Any]) -> list[dict[str, Any]]:
+    message = record.get("message") or ""
+    searchable = record.get("searchable") or message
+    event_id = str(record.get("event_id") or "")
+    detections: dict[str, dict[str, str]] = {}
+
+    for name, pattern in WEB_PATTERNS.items():
+        if pattern.search(searchable):
+            severity = "High" if name in {
+                "SQL Injection (SQLi)",
+                "Cross-Site Scripting (XSS)",
+                "Path Traversal / LFI",
+            } else "Medium"
+            _add_detection(detections, name, "Web Security", severity)
+
+    for name, pattern in AUTH_PATTERNS.items():
+        match = pattern.search(message)
+        if match:
+            severity = "High" if "Failed" in name or "Invalid" in name else "Medium"
+            _add_detection(detections, name, "Linux Authentication", severity)
+
+    event_rule = WINDOWS_EVENT_RULES.get(event_id)
+    if event_rule:
+        threat, category, severity = event_rule
+        if event_id == "4688" and not SUSPICIOUS_PROCESS.search(searchable):
+            event_rule = None
+        elif event_id == "4104" and not SUSPICIOUS_SCRIPT.search(searchable):
+            event_rule = None
+        else:
+            _add_detection(detections, threat, category, severity)
+
+    for threat, pattern in WINDOWS_TEXT_RULES.items():
+        if pattern.search(searchable):
+            rule = next(
+                (value for value in WINDOWS_EVENT_RULES.values() if value[0] == threat),
+                None,
+            )
+            category, severity = (
+                (rule[1], rule[2])
+                if rule
+                else ("Windows Security", "High")
+            )
+            _add_detection(detections, threat, category, severity)
+
+    if not event_rule and re.search(r"\b(?:4688|process creation)\b", searchable, re.IGNORECASE):
+        if SUSPICIOUS_PROCESS.search(searchable):
+            _add_detection(
+                detections,
+                "Windows Suspicious Process Execution (Event 4688)",
+                "Windows Process",
+                "High",
+            )
+    if not event_rule and re.search(r"\b4104\b|Script Block Text", searchable, re.IGNORECASE):
+        if SUSPICIOUS_SCRIPT.search(searchable):
+            _add_detection(
+                detections,
+                "Suspicious PowerShell Script Block (Event 4104)",
+                "Windows PowerShell",
+                "High",
+            )
+
+    if FIREWALL_ACTION_REGEX.search(searchable) and (
+        record.get("source_ip") or record.get("destination_ip")
+    ):
+        _add_detection(
+            detections,
+            "Firewall Traffic Blocked",
+            "Network / Firewall",
+            "Medium",
+        )
+
+    for threat, details in detections.items():
+        if threat.startswith("SSH Failed Login") or threat.startswith("SSH Invalid User"):
+            details["failed_auth"] = "true"
+        elif event_id == "4625" and threat.startswith("Windows Logon Failure"):
+            details["failed_auth"] = "true"
+    return [
+        {
+            "line": record["line"],
+            "source_ip": record.get("source_ip"),
+            "destination_ip": record.get("destination_ip"),
+            "ip": record.get("source_ip") or "Unknown",
+            "user": record.get("user"),
+            "event_id": record.get("event_id"),
+            "timestamp": record.get("timestamp"),
+            "provider": record.get("provider"),
+            "channel": record.get("channel"),
+            "computer": record.get("computer"),
+            **details,
+            "raw": record["raw"],
+        }
+        for threat, details in detections.items()
+    ]
+
+
+def _analyze_records(
+    records: list[dict[str, Any]], total_lines: int | None = None
+) -> dict[str, Any]:
+    status_counter: Counter[str] = Counter()
+    source_counter: Counter[str] = Counter()
+    destination_counter: Counter[str] = Counter()
+    threat_counter: Counter[str] = Counter()
+    failed_auth_sources: Counter[str] = Counter()
+    flagged_events: list[dict[str, Any]] = []
+
+    for record in records:
+        if record.get("http_status"):
+            status_counter[record["http_status"]] += 1
+
+        detections = _detect_record(record)
+        if not detections:
             continue
 
-        ip = "Unknown"
-        matched_threat = False
+        if record.get("source_ip"):
+            source_counter[record["source_ip"]] += 1
+        if record.get("destination_ip"):
+            destination_counter[record["destination_ip"]] += 1
 
-        # Extract IP from anywhere in the string to ensure it never fails
-        raw_ip_match = re.search(r'\b(?:\d{1,3}\.){3}\d{1,3}\b', line)
-        if raw_ip_match:
-            ip = raw_ip_match.group(0)
-            if not (ip.startswith("0.") or ip == "255.255.255.255"):
-                ip_counter[ip] += 1
+        if any(event.get("failed_auth") for event in detections):
+            source_key = record.get("source_ip") or f"User:{record.get('user') or 'Unknown'}"
+            failed_auth_sources[source_key] += 1
 
-        # Extract status code if it's a cleanly formatted web log
-        web_match = APACHE_REGEX.match(line)
-        if web_match:
-            status_counter[web_match.group("status")] += 1
+        for event in detections:
+            threat_counter[event["threat"]] += 1
+            flagged_events.append(event)
 
-        # 1. Check Web Application Logs (Scans the raw line to catch unencoded SQLi spaces)
-        for name, pattern in WEB_PATTERNS.items():
-            if pattern.search(line):
-                threat_type_counter[name] += 1
-                detected_threats.append({
-                    "line": idx,
-                    "ip": ip,
-                    "category": "Web Security",
-                    "threat": name,
-                    "severity": "High" if "SQL" in name or "Traversal" in name else "Medium",
-                    "raw": line[:150] + ("..." if len(line) > 150 else "")
-                })
-                matched_threat = True
-                break
-
-        if matched_threat:
-            continue
-
-        # 2. Check Linux Auth / SSH Logs
-        for name, pattern in AUTH_PATTERNS.items():
-            auth_match = pattern.search(line)
-            if auth_match:
-                group_dict = auth_match.groupdict()
-                user = group_dict.get("user", "unknown")
-                
-                if "Failed" in name or "Invalid" in name:
-                    failed_auth_ips[ip] += 1
-
-                threat_type_counter[name] += 1
-                detected_threats.append({
-                    "line": idx,
-                    "ip": ip,
-                    "category": "Linux Authentication",
-                    "threat": f"{name} (User: {user})",
-                    "severity": "High" if "Failed" in name or "Sudo" in name else "Low",
-                    "raw": line[:150] + ("..." if len(line) > 150 else "")
-                })
-                matched_threat = True
-                break
-
-        if matched_threat:
-            continue
-
-        # 3. Check Windows Event Logs & Application Logs
-        for name, pattern in WINDOWS_PATTERNS.items():
-            if pattern.search(line):
-                # Try extracting Windows Account Name
-                user_match = re.search(r'(Account Name|TargetUserName|User):\s*([^\s,;]+)', line, re.IGNORECASE)
-                user = user_match.group(2) if user_match else "SYSTEM"
-
-                if "Failure" in name or "4625" in name:
-                    failed_auth_ips[ip if ip != "Unknown" else f"User:{user}"] += 1
-
-                severity = "Critical" if "Cleared" in name or "Group Modification" in name or "LOLBin" in name else "High" if "Failure" in name or "Service" in name else "Medium"
-                
-                threat_type_counter[name] += 1
-                detected_threats.append({
-                    "line": idx,
-                    "ip": ip,
-                    "category": "Windows Security & System",
-                    "threat": f"{name} (User: {user})",
-                    "severity": severity,
-                    "raw": line[:150] + ("..." if len(line) > 150 else "")
-                })
-                matched_threat = True
-                break
-
-        if matched_threat:
-            continue
-
-        # 4. Check Firewall Logs
-        for name, pattern in FIREWALL_PATTERNS.items():
-            fw_match = pattern.search(line)
-            if fw_match:
-                threat_type_counter[name] += 1
-                detected_threats.append({
-                    "line": idx,
-                    "ip": ip,
-                    "category": "Network / Firewall",
-                    "threat": name,
-                    "severity": "Medium",
-                    "raw": line[:150] + ("..." if len(line) > 150 else "")
-                })
-                break
-
-    # Detect Brute-force spikes
-    brute_force_alerts = []
-    for source, count in failed_auth_ips.items():
-        if count >= 3:
-            brute_force_alerts.append({
-                "ip": source,
-                "failed_attempts": count,
-                "assessment": f"Potential Brute-Force / Password Spray ({count} failed attempts)"
-            })
+    brute_force_alerts = [
+        {
+            "ip": source,
+            "failed_attempts": count,
+            "assessment": f"Potential brute-force or password spray ({count} failed attempts)",
+        }
+        for source, count in failed_auth_sources.items()
+        if count >= 3
+    ]
 
     return {
         "summary": {
-            "total_lines": total_lines,
-            "total_threats": len(detected_threats),
-            "threat_distribution": dict(threat_type_counter),
-            "top_source_ips": [{"ip": k, "count": v} for k, v in ip_counter.most_common(5) if k != "Unknown"],
+            "total_lines": total_lines if total_lines is not None else len(records),
+            "total_threats": len(flagged_events),
+            "threat_distribution": dict(threat_counter),
+            "top_source_ips": [
+                {"ip": ip, "count": count} for ip, count in source_counter.most_common(10)
+            ],
+            "top_destination_ips": [
+                {"ip": ip, "count": count}
+                for ip, count in destination_counter.most_common(10)
+            ],
             "http_status_codes": dict(status_counter),
-            "brute_force_alerts": brute_force_alerts
+            "brute_force_alerts": brute_force_alerts,
         },
-        "flagged_events": detected_threats[:100]
+        "flagged_events": flagged_events[:500],
     }
+
+
+def parse_and_analyze_logs(log_text: str) -> dict[str, Any]:
+    if not log_text:
+        return _analyze_records([])
+
+    xml_records = _parse_xml_events(log_text)
+    if xml_records is not None:
+        return _analyze_records(xml_records)
+
+    lines = log_text.splitlines()
+    records: list[dict[str, Any]] = []
+    for line_number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError:
+            records.append(_normalize_text_record(line, line_number))
+        else:
+            if isinstance(parsed, dict):
+                records.append(_normalize_json_record(parsed, line_number, line))
+            elif isinstance(parsed, list):
+                records.extend(
+                    _normalize_json_record(item, line_number, line)
+                    for item in parsed
+                    if isinstance(item, dict)
+                )
+            else:
+                records.append(_normalize_text_record(line, line_number))
+
+    return _analyze_records(records, total_lines=len(lines))
+
+
+def parse_evtx_file(file_path: str | Path) -> dict[str, Any]:
+    try:
+        from Evtx.Evtx import Evtx
+    except ImportError as error:
+        raise RuntimeError("EVTX support is unavailable; install the python-evtx dependency.") from error
+
+    records: list[dict[str, Any]] = []
+    with Evtx(str(file_path)) as event_log:
+        for index, event_record in enumerate(event_log.records(), start=1):
+            xml = event_record.xml()
+            try:
+                event = ET.fromstring(xml)
+            except ET.ParseError:
+                records.append(_normalize_text_record(xml, index))
+            else:
+                records.append(_xml_event_record(event, index))
+    return _analyze_records(records)

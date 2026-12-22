@@ -59,11 +59,13 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export default function OsintTool() {
     const [target, setTarget] = useState('');
     const [targetType, setTargetType] = useState('domain');
-    const [loading, setLoading] = useState(false);
-    const [results, setResults] = useState(null);
-    const [error, setError] = useState('');
+    const [scanStateByType, setScanStateByType] = useState({});
     const [copiedKey, setCopiedKey] = useState(null);
 
+    const currentScan = scanStateByType[targetType] || {};
+    const loading = Boolean(currentScan.loading);
+    const results = currentScan.results || null;
+    const error = currentScan.error || '';
     const currentTypeObj = TARGET_TYPES.find((t) => t.id === targetType) || TARGET_TYPES[0];
     const ActiveIcon = currentTypeObj.icon;
 
@@ -77,44 +79,62 @@ export default function OsintTool() {
 
     const handleTypeChange = (nextType) => {
         setTargetType(nextType);
-        setResults(null);
-        setError('');
     };
 
     const resetView = () => {
         setTarget('');
-        setResults(null);
-        setError('');
+        setScanStateByType((current) => ({
+            ...current,
+            [targetType]: { ...current[targetType], results: null, error: '' },
+        }));
     };
 
     const applyExample = () => {
         setTarget(currentTypeObj.example);
-        setError('');
+        setScanStateByType((current) => ({
+            ...current,
+            [targetType]: { ...current[targetType], error: '' },
+        }));
     };
 
     const runOsintScan = async (e) => {
         if (e) e.preventDefault();
         const cleanTarget = target.trim();
-        if (!cleanTarget || loading) return;
+        if (!cleanTarget || currentScan.loading) return;
 
         if (targetType === 'email' && !EMAIL_REGEX.test(cleanTarget)) {
-            setError('Enter a valid email address (e.g., admin@example.com).');
+            setScanStateByType((current) => ({
+                ...current,
+                [targetType]: {
+                    ...current[targetType],
+                    error: 'Enter a valid email address (e.g., admin@example.com).',
+                },
+            }));
             return;
         }
 
-        setLoading(true);
-        setError('');
-        setResults(null);
+        const requestType = targetType;
+        setScanStateByType((current) => ({
+            ...current,
+            [requestType]: {
+                ...current[requestType],
+                loading: true,
+                error: '',
+            },
+        }));
 
         try {
             const response = await apiClient.post('/api/osint/scan', {
                 target: cleanTarget,
-                target_type: targetType,
+                target_type: requestType,
             });
-            setResults(response.data);
+            setScanStateByType((current) => ({
+                ...current,
+                [requestType]: { ...current[requestType], results: response.data },
+            }));
             saveActivity({
                 module: 'OSINT',
-                action: `${targetType.charAt(0).toUpperCase() + targetType.slice(1)} Recon`,
+                action: `${requestType.charAt(0).toUpperCase() + requestType.slice(1)} Recon`,
                 target: cleanTarget,
                 summary:
                     response.data.breaches?.exposed_data?.length > 0
@@ -125,13 +145,21 @@ export default function OsintTool() {
                 fullResult: response.data,
             });
         } catch (err) {
-            setError(
-                err.response?.data?.detail ||
+            setScanStateByType((current) => ({
+                ...current,
+                [requestType]: {
+                    ...current[requestType],
+                    error:
+                        err.response?.data?.detail ||
                     err.response?.data?.error ||
-                    'An error occurred while gathering OSINT intelligence.'
-            );
+                    'An error occurred while gathering OSINT intelligence.',
+                },
+            }));
         } finally {
-            setLoading(false);
+            setScanStateByType((current) => ({
+                ...current,
+                [requestType]: { ...current[requestType], loading: false },
+            }));
         }
     };
 

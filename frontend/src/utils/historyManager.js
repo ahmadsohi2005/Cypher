@@ -1,57 +1,66 @@
 import { supabase } from './supabaseClient';
 
-export const getHistory = async (userId) => {
+export const HISTORY_PAGE_SIZE = 50;
+
+export const getHistory = async (
+    userId,
+    { fromDate = '', toDate = '', offset = 0 } = {}
+) => {
     if (!userId) return [];
 
-    const { data, error } = await supabase
+    let query = supabase
         .from('user_history')
-        .select('*')
+        .select('id, module, action, target, summary, created_at')
         .eq('user_id', userId)
         .order('created_at', { ascending: false })
-        .limit(50);
+        .range(offset, offset + HISTORY_PAGE_SIZE - 1);
 
-    if (error) {
-        console.error("Error fetching history:", error);
-        return [];
+    if (fromDate) {
+        query = query.gte(
+            'created_at',
+            new Date(`${fromDate}T00:00:00`).toISOString()
+        );
     }
 
-    // Force it to return an array even if Supabase returns null
+    if (toDate) {
+        const exclusiveEnd = new Date(`${toDate}T00:00:00`);
+        exclusiveEnd.setDate(exclusiveEnd.getDate() + 1);
+        query = query.lt('created_at', exclusiveEnd.toISOString());
+    }
+
+    const { data, error } = await query;
+
+    if (error) {
+        console.error('Error fetching history:', error);
+        throw error;
+    }
+
     return data || [];
 };
 
 export const saveActivity = async (activityData) => {
-    console.log("1. saveActivity triggered with:", activityData);
-
     if (!activityData) return;
     const { module, action, target, summary } = activityData;
 
-    // Check if the app knows who is logged in
     const { data: { session }, error: sessionError } = await supabase.auth.getSession();
-    console.log("2. Session status:", session ? "Logged in" : "Missing", sessionError || "");
 
     if (!session?.user?.id) {
-        console.error("3. ABORT: No user session found. Cannot save data.");
+        if (sessionError) console.error('Unable to read the current session:', sessionError);
         return;
     }
 
-    console.log("4. Sending data to Supabase...");
-
-    // Attempt the save and force Supabase to tell us what went wrong
-    const { data, error } = await supabase
+    const { error } = await supabase
         .from('user_history')
-        .insert([{
+        .insert({
             user_id: session.user.id,
             module,
             action,
             target,
             summary
-        }])
-        .select();
+        });
 
     if (error) {
-        console.error("5. SUPABASE ERROR:", error.message, error.details);
-    } else {
-        console.log("6. SUCCESS! Data saved:", data);
+        console.error('Error saving history:', error.message, error.details);
     }
 };
 

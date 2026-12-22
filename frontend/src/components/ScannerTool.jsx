@@ -51,8 +51,6 @@ export default function ScannerTool() {
 
         setLoading(true);
         setError('');
-        setResults(null);
-        setAdvancedResults(null);
 
         try {
             const [basicRes, advancedRes] = await Promise.allSettled([

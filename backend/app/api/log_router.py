@@ -1,31 +1,88 @@
-import base64
-from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel
-from app.services import log_analyzer
+import asyncio
+import tempfile
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+
 from app.core.auth import get_current_user
+from app.services import log_analyzer
+
+
+MAX_LOG_BYTES = 25 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 router = APIRouter(
     prefix="/api/logs",
     tags=["Log Analyzer"],
-    dependencies=[Depends(get_current_user)]
+    dependencies=[Depends(get_current_user)],
 )
 
-class LogRequest(BaseModel):
-    raw_logs: str
-    is_encoded: bool = False  # Flag to allow WAF bypass
+
+async def _read_limited_upload(upload: UploadFile) -> bytes:
+    chunks: list[bytes] = []
+    total_bytes = 0
+    while chunk := await upload.read(UPLOAD_CHUNK_BYTES):
+        total_bytes += len(chunk)
+        if total_bytes > MAX_LOG_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Log file exceeds the 25 MB upload limit.",
+            )
+        chunks.append(chunk)
+    if not total_bytes:
+        raise HTTPException(status_code=400, detail="Log file cannot be empty.")
+    return b"".join(chunks)
+
+
+def _decode_text_upload(content: bytes) -> str:
+    try:
+        if content.startswith((b"\xff\xfe", b"\xfe\xff")):
+            return content.decode("utf-16")
+        if content.startswith(b"<\x00") or content.startswith(b"\x00<"):
+            encoding = "utf-16-le" if content.startswith(b"<\x00") else "utf-16-be"
+            return content.decode(encoding)
+        return content.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise HTTPException(
+            status_code=400,
+            detail="The uploaded text file must use UTF-8 or UTF-16 encoding.",
+        ) from error
+
 
 @router.post("/analyze")
-async def analyze_logs(req: LogRequest):
-    if not req.raw_logs.strip():
-        raise HTTPException(status_code=400, detail="Log content cannot be empty.")
-    
-    # Decode the payload if the frontend encoded it to bypass cloud firewalls
+async def analyze_logs(upload: UploadFile = File(...)):
+    filename = Path(upload.filename or "logs.txt").name
+    suffix = Path(filename).suffix.lower()
     try:
-        log_content = base64.b64decode(req.raw_logs).decode('utf-8', errors='ignore') if req.is_encoded else req.raw_logs
-    except Exception:
-        raise HTTPException(status_code=400, detail="Failed to decode log payload.")
+        if suffix == ".evtx":
+            with tempfile.TemporaryDirectory(prefix="cypher-evtx-") as temp_dir:
+                file_path = Path(temp_dir) / "upload.evtx"
+                total_bytes = 0
+                with file_path.open("wb") as target:
+                    while chunk := await upload.read(UPLOAD_CHUNK_BYTES):
+                        total_bytes += len(chunk)
+                        if total_bytes > MAX_LOG_BYTES:
+                            raise HTTPException(
+                                status_code=413,
+                                detail="Log file exceeds the 25 MB upload limit.",
+                            )
+                        target.write(chunk)
+                if not total_bytes:
+                    raise HTTPException(status_code=400, detail="Log file cannot be empty.")
+                try:
+                    return await asyncio.to_thread(log_analyzer.parse_evtx_file, file_path)
+                except RuntimeError as error:
+                    raise HTTPException(status_code=500, detail=str(error)) from error
+                except Exception as error:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Could not read this EVTX file: {error}",
+                    ) from error
 
-    if len(log_content) > 40_000_000:
-        raise HTTPException(status_code=400, detail="Log size exceeds 40MB limit.")
-    
-    return log_analyzer.parse_and_analyze_logs(log_content)
+        content = await _read_limited_upload(upload)
+        log_text = _decode_text_upload(content)
+        if not log_text.strip():
+            raise HTTPException(status_code=400, detail="Log content cannot be empty.")
+        return await asyncio.to_thread(log_analyzer.parse_and_analyze_logs, log_text)
+    finally:
+        await upload.close()

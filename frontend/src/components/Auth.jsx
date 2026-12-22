@@ -87,7 +87,8 @@ export default function Auth({ onLogin, sessionExpiredMessage = "" }) {
   }, [getStorageKey]);
 
   useEffect(() => {
-    checkLockout();
+    const timer = window.setTimeout(checkLockout, 0);
+    return () => window.clearTimeout(timer);
   }, [checkLockout]);
 
   useEffect(() => {

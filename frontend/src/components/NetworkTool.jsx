@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import apiClient from '../utils/apiClient';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -41,9 +41,12 @@ export default function NetworkTool() {
     const [copiedKey, setCopiedKey] = useState(null);
 
     // UI State
-    const [loading, setLoading] = useState(false);
-    const [results, setResults] = useState(null);
-    const [error, setError] = useState('');
+    const [loadingByTab, setLoadingByTab] = useState({});
+    const [resultsByTab, setResultsByTab] = useState({});
+    const [errorsByTab, setErrorsByTab] = useState({});
+    const loading = Boolean(loadingByTab[subTab]);
+    const results = resultsByTab[subTab] || null;
+    const error = errorsByTab[subTab] || '';
 
     // Tool Specific State
     const [baseIp, setBaseIp] = useState('192.168.1.');
@@ -52,13 +55,6 @@ export default function NetworkTool() {
     const [portProfile, setPortProfile] = useState('top10');
     const [macAddress, setMacAddress] = useState('');
     const [cidrInput, setCidrInput] = useState('192.168.1.0/24');
-
-    // Reset results/errors when switching tabs
-    useEffect(() => {
-        setLoading(false);
-        setResults(null);
-        setError('');
-    }, [subTab]);
 
     const currentTabInfo = SUB_TABS.find((t) => t.id === subTab) || SUB_TABS[0];
 
@@ -71,8 +67,8 @@ export default function NetworkTool() {
     };
 
     const resetCurrentView = () => {
-        setResults(null);
-        setError('');
+        setResultsByTab((current) => ({ ...current, [subTab]: null }));
+        setErrorsByTab((current) => ({ ...current, [subTab]: '' }));
         if (subTab === 'mac') setMacAddress('');
         else if (subTab === 'subnet') setCidrInput('192.168.1.0/24');
         else if (subTab === 'sweep') {
@@ -85,7 +81,7 @@ export default function NetworkTool() {
     };
 
     const applyExample = () => {
-        setError('');
+        setErrorsByTab((current) => ({ ...current, [subTab]: '' }));
         if (subTab === 'mac') setMacAddress(currentTabInfo.example);
         else if (subTab === 'subnet') setCidrInput(currentTabInfo.example);
         else if (subTab === 'sweep') setBaseIp(currentTabInfo.example);
@@ -93,33 +89,39 @@ export default function NetworkTool() {
     };
 
     const executeAction = async (endpoint, payload, activityTarget) => {
-        setLoading(true);
-        setError('');
-        setResults(null);
+        const requestTab = subTab;
+        setLoadingByTab((current) => ({ ...current, [requestTab]: true }));
+        setErrorsByTab((current) => ({ ...current, [requestTab]: '' }));
         try {
             const response = await apiClient.post(`/api/network/${endpoint}`, payload, {
                 timeout: 25000,
             });
-            setResults(response.data);
+            setResultsByTab((current) => ({ ...current, [requestTab]: response.data }));
+            setErrorsByTab((current) => ({ ...current, [requestTab]: '' }));
             saveActivity({
                 module: 'Network',
-                action: subTab.toUpperCase(),
+                action: requestTab.toUpperCase(),
                 target: activityTarget,
                 summary: 'Diagnostics completed successfully',
                 fullResult: response.data,
             });
         } catch (err) {
             if (err.code === 'ECONNABORTED') {
-                setError('The scan timed out. The target network may be slow or dropping packets.');
+                setErrorsByTab((current) => ({
+                    ...current,
+                    [requestTab]: 'The scan timed out. The target network may be slow or dropping packets.',
+                }));
             } else {
-                setError(
-                    err.response?.data?.detail ||
+                setErrorsByTab((current) => ({
+                    ...current,
+                    [requestTab]:
+                        err.response?.data?.detail ||
                         err.response?.data?.error ||
-                        'Operation failed or backend server is unreachable.'
-                );
+                        'Operation failed or backend server is unreachable.',
+                }));
             }
         } finally {
-            setLoading(false);
+            setLoadingByTab((current) => ({ ...current, [requestTab]: false }));
         }
     };
 
@@ -143,7 +145,10 @@ export default function NetworkTool() {
                 break;
             case 'sweep':
                 if (!isSweepRangeValid) {
-                    setError('Enter a valid base IP prefix and host range between 1 and 254 (Start ≤ End).');
+                    setErrorsByTab((current) => ({
+                        ...current,
+                        [subTab]: 'Enter a valid base IP prefix and host range between 1 and 254 (Start ≤ End).',
+                    }));
                     return;
                 }
                 executeAction(
