@@ -38,7 +38,16 @@ async def run_advanced_url_scan(req: URLScanRequest):
     phishing_result = url_analyzer.check_typosquatting(req.url)
     
     # Wait for the network tasks to finish
-    ssl_result, screenshot_result = await asyncio.gather(ssl_task, screenshot_task)
+    ssl_result, screenshot_result = await asyncio.gather(
+        ssl_task,
+        screenshot_task,
+        return_exceptions=True,
+    )
+
+    if isinstance(ssl_result, Exception):
+        ssl_result = {"status": "failed", "error": "SSL inspection could not be completed."}
+    if isinstance(screenshot_result, Exception):
+        screenshot_result = {"status": "failed", "error": "Visual capture could not be completed."}
     
     return {
         "target": req.url,

@@ -5,6 +5,22 @@ from app.services.log_analyzer import parse_and_analyze_logs
 
 
 class LogTriageMetadataTests(unittest.TestCase):
+    def test_web_attack_sample_detects_sql_injection_with_spaces_in_request_target(self):
+        result = parse_and_analyze_logs(
+            """192.168.1.105 - - [19/Aug/2026:10:14:22 +0000] "GET /index.php?id=1' UNION SELECT null, username, password FROM users-- HTTP/1.1" 200 4522 "-" "Mozilla/5.0"
+10.0.0.45 - - [19/Aug/2026:10:14:25 +0000] "GET /../../etc/passwd HTTP/1.1" 404 231 "-" "sqlmap/1.6.4"
+192.168.1.105 - - [19/Aug/2026:10:15:01 +0000] "GET /search?q=<script>alert('XSS')</script> HTTP/1.1" 200 1200 "-" "Mozilla/5.0"
+172.16.0.22 - - [19/Aug/2026:10:15:10 +0000] "GET /.env HTTP/1.1" 404 162 "-" "Nikto/2.1.6"
+192.168.1.50 - - [19/Aug/2026:10:16:00 +0000] "GET /dashboard HTTP/1.1" 200 8921 "-" "Mozilla/5.0"""
+        )
+
+        threats = {event["threat"] for event in result["flagged_events"]}
+        self.assertIn("SQL Injection (SQLi)", threats)
+        self.assertIn("Path Traversal / LFI", threats)
+        self.assertIn("Cross-Site Scripting (XSS)", threats)
+        self.assertIn("Sensitive File Probing", threats)
+        self.assertIn("Automated Scanner Activity", threats)
+
     def test_failed_ssh_login_has_explanation_and_attack_mapping(self):
         result = parse_and_analyze_logs(
             "Failed password for analyst from 203.0.113.10 port 22 ssh2"

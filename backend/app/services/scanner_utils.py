@@ -1,20 +1,43 @@
 import httpx
 import base64
 import asyncio
+import logging
 import os
 from urllib.parse import urlparse
 from dotenv import load_dotenv
 
-# Load the variables from the .env file
+# Load backend-only provider keys; never expose their values in API responses.
 load_dotenv()
 
-# Pull the keys into your application
-VT_API_KEY = os.getenv("VT_API_KEY")
-OTX_API_KEY = os.getenv("OTX_API_KEY")
+_PLACEHOLDER_API_KEYS = {
+    "put_your_virustotal_key_here",
+    "put_your_alienvault_key_here",
+}
 
-# Add a failsafe warning if keys are missing
-if not VT_API_KEY or not OTX_API_KEY:
-    print("WARNING: API Keys are missing. URL Scanner will fail.")
+
+def _configured_api_key(value: str | None) -> str | None:
+    value = (value or "").strip()
+    return value if value and value.lower() not in _PLACEHOLDER_API_KEYS else None
+
+
+def _read_api_key(name: str) -> str | None:
+    return _configured_api_key(os.getenv(name))
+
+
+VT_API_KEY = _read_api_key("VT_API_KEY")
+OTX_API_KEY = _read_api_key("OTX_API_KEY")
+logger = logging.getLogger(__name__)
+
+missing_provider_keys = [
+    provider
+    for provider, key in (("VirusTotal", VT_API_KEY), ("AlienVault OTX", OTX_API_KEY))
+    if not key
+]
+if missing_provider_keys:
+    logger.warning(
+        "URL reputation lookups are unavailable for: %s. Other scanner checks remain enabled.",
+        ", ".join(missing_provider_keys),
+    )
 
 def extract_domain(url: str) -> str:
     """Extracts the base domain from a URL for OTX querying."""
@@ -24,8 +47,15 @@ def extract_domain(url: str) -> str:
 
 async def fetch_virustotal(client: httpx.AsyncClient, target_url: str) -> dict:
     """Asynchronously queries the VirusTotal v3 API."""
+    api_key = _configured_api_key(VT_API_KEY)
+    if not api_key:
+        return {
+            "status": "not_configured",
+            "message": "VirusTotal API key is not configured on the backend.",
+        }
+
     url_id = base64.urlsafe_b64encode(target_url.encode()).decode().strip("=")
-    headers = {"accept": "application/json", "x-apikey": VT_API_KEY}
+    headers = {"accept": "application/json", "x-apikey": api_key}
     
     try:
         response = await client.get(f"https://www.virustotal.com/api/v3/urls/{url_id}", headers=headers, timeout=10.0)
@@ -44,8 +74,15 @@ async def fetch_virustotal(client: httpx.AsyncClient, target_url: str) -> dict:
 
 async def fetch_alienvault(client: httpx.AsyncClient, target_url: str) -> dict:
     """Asynchronously queries AlienVault OTX for threat pulses linked to the domain."""
+    api_key = _configured_api_key(OTX_API_KEY)
+    if not api_key:
+        return {
+            "status": "not_configured",
+            "message": "AlienVault OTX API key is not configured on the backend.",
+        }
+
     domain = extract_domain(target_url)
-    headers = {"X-OTX-API-KEY": OTX_API_KEY}
+    headers = {"X-OTX-API-KEY": api_key}
     
     try:
         response = await client.get(f"https://otx.alienvault.com/api/v1/indicators/domain/{domain}/general", headers=headers, timeout=10.0)

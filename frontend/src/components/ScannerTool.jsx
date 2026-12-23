@@ -51,6 +51,8 @@ export default function ScannerTool() {
 
         setLoading(true);
         setError('');
+        setResults(null);
+        setAdvancedResults(null);
 
         try {
             const [basicRes, advancedRes] = await Promise.allSettled([
@@ -78,7 +80,7 @@ export default function ScannerTool() {
                     ? advancedRes.value.data
                     : {
                           target: cleanUrl,
-                          phishing: { status: 'safe', message: 'Heuristic check completed.' },
+                          phishing: { status: 'error', message: 'Heuristic scan could not be completed.' },
                           ssl: { status: 'failed', error: 'SSL inspection timed out or unreachable.' },
                           visual_capture: { status: 'failed', error: 'Visual capture could not be loaded.' },
                       };
@@ -94,7 +96,18 @@ export default function ScannerTool() {
 
             const vtMalicious = basicData.virustotal?.stats?.malicious || 0;
             const isPhishing = advancedData.phishing?.status === 'malicious';
-            const riskLevel = vtMalicious > 5 || isPhishing ? 'CRITICAL' : vtMalicious > 0 ? 'SUSPICIOUS' : 'SAFE';
+            const hasCompletedIntel =
+                basicData.virustotal?.status === 'completed' &&
+                basicData.alienvault?.status === 'completed' &&
+                basicData.virustotal?.stats &&
+                ['safe', 'malicious'].includes(advancedData.phishing?.status);
+            const riskLevel = vtMalicious > 5 || isPhishing
+                ? 'CRITICAL'
+                : vtMalicious > 0
+                  ? 'SUSPICIOUS'
+                  : hasCompletedIntel
+                    ? 'SAFE'
+                    : 'INCOMPLETE';
 
             saveActivity({
                 module: 'URL Scanner',
@@ -117,12 +130,19 @@ export default function ScannerTool() {
     const generateVerdict = () => {
         if (!results && !advancedResults) return null;
 
-        const vtMalicious = results?.virustotal?.stats?.malicious || 0;
+        const vtStats = results?.virustotal?.stats;
+        const vtMalicious = vtStats?.malicious || 0;
         const isPhishing = advancedResults?.phishing?.status === 'malicious';
         const isOffline =
             advancedResults?.ssl?.error?.includes('offline') ||
             advancedResults?.ssl?.error?.includes('Failed');
         const hasPulses = results?.alienvault?.pulse_count > 0;
+        const hasVirusTotalResult =
+            results?.virustotal?.status === 'completed' && Boolean(vtStats);
+        const hasOtxResult = results?.alienvault?.status === 'completed';
+        const hasHeuristicResult = ['safe', 'malicious'].includes(advancedResults?.phishing?.status);
+        const hasIncompleteScan =
+            !hasVirusTotalResult || !hasOtxResult || !hasHeuristicResult;
 
         if (isOffline && (vtMalicious > 0 || hasPulses)) {
             return {
@@ -152,7 +172,7 @@ export default function ScannerTool() {
             };
         }
 
-        if (vtMalicious > 0 || results?.virustotal?.stats?.suspicious > 2) {
+        if (vtMalicious > 0 || vtStats?.suspicious > 2) {
             return {
                 level: 'WARNING',
                 icon: AlertTriangle,
@@ -161,6 +181,18 @@ export default function ScannerTool() {
                 title: 'Suspicious — Proceed with Caution',
                 description:
                     'Triggered warnings from security vendors. It may be compromised or hosting questionable content.',
+            };
+        }
+
+        if (hasIncompleteScan) {
+            return {
+                level: 'INCOMPLETE',
+                icon: AlertCircle,
+                style: 'bg-slate-900/80 border-slate-500/60 text-slate-100',
+                badge: 'bg-slate-700/60 text-slate-200 border-slate-500',
+                title: 'Threat Scan Incomplete',
+                description:
+                    'One or more threat-intelligence checks did not return a completed result. This is not a clean bill of health; check the source messages below and try again.',
             };
         }
 
@@ -287,7 +319,7 @@ export default function ScannerTool() {
 
             {/* Live Status Region */}
             <div aria-live="polite" aria-atomic="true" className="relative z-10">
-                <AnimatePresence mode="wait">
+                <AnimatePresence>
                     {error && (
                         <motion.div
                             key="error"
@@ -424,6 +456,34 @@ export default function ScannerTool() {
                                             <div className="space-y-2.5 text-sm">
                                                 <div className="flex justify-between gap-2 border-b border-slate-800 pb-2">
                                                     <span className="text-xs text-slate-400 uppercase font-mono">
+                                                        Trust
+                                                    </span>
+                                                    <span
+                                                        className={`font-semibold ${
+                                                            advancedResults.ssl.trusted
+                                                                ? 'text-emerald-300'
+                                                                : 'text-amber-300'
+                                                        }`}
+                                                    >
+                                                        {advancedResults.ssl.trusted ? 'Verified' : 'Unverified'}
+                                                    </span>
+                                                </div>
+                                                <div className="flex justify-between gap-2 border-b border-slate-800 pb-2">
+                                                    <span className="text-xs text-slate-400 uppercase font-mono">
+                                                        Certificate
+                                                    </span>
+                                                    <span
+                                                        className={`font-semibold ${
+                                                            advancedResults.ssl.certificate_valid
+                                                                ? 'text-emerald-300'
+                                                                : 'text-rose-300'
+                                                        }`}
+                                                    >
+                                                        {advancedResults.ssl.certificate_valid ? 'Valid' : 'Expired or not yet valid'}
+                                                    </span>
+                                                </div>
+                                                <div className="flex justify-between gap-2 border-b border-slate-800 pb-2">
+                                                    <span className="text-xs text-slate-400 uppercase font-mono">
                                                         Issuer
                                                     </span>
                                                     <span className="font-semibold text-slate-100 text-right">
@@ -452,6 +512,11 @@ export default function ScannerTool() {
                                                         {advancedResults.ssl.days_remaining} Days Remaining
                                                     </span>
                                                 </div>
+                                                {advancedResults.ssl.trust_error && (
+                                                    <p className="text-amber-200 text-xs">
+                                                        {advancedResults.ssl.trust_error}
+                                                    </p>
+                                                )}
                                             </div>
                                         ) : (
                                             <p className="text-rose-300 text-sm font-mono">

@@ -101,6 +101,7 @@ export default function LogAnalyzer() {
 
         setLoading(true);
         setError('');
+        setResults(null);
 
         try {
             const upload = selectedFileRef.current || new File(
@@ -415,7 +416,7 @@ export default function LogAnalyzer() {
 
             {/* Live Status Region */}
             <div aria-live="polite" aria-atomic="true" className="relative z-10">
-                <AnimatePresence mode="wait">
+                <AnimatePresence>
                     {error && (
                         <motion.div
                             key="error"
