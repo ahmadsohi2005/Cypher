@@ -117,8 +117,10 @@ export default function LogAnalyzer() {
             );
             const formData = new FormData();
             formData.append('upload', upload, upload.name);
-            // Let the browser/axios set the multipart boundary automatically.
+            // Override apiClient's application/json default; axios removes the boundary-less
+            // multipart header so the browser sets the correct boundary automatically.
             const res = await apiClient.post('/api/logs/analyze', formData, {
+                headers: { 'Content-Type': 'multipart/form-data' },
                 timeout: 120000,
             });
             setResults(res.data);
@@ -140,6 +142,8 @@ export default function LogAnalyzer() {
             const detail = err.response?.data?.detail;
             if (typeof detail === 'string') {
                 setError(detail);
+            } else if (Array.isArray(detail) && detail.length) {
+                setError(detail.map((item) => item.msg || JSON.stringify(item)).join('; '));
             } else if (!API_ROOT && !import.meta.env.DEV) {
                 setError(
                     'Backend API URL is not configured for this deployment. Set VITE_API_BASE_URL or VITE_API_URL, then rebuild and redeploy the frontend.'
