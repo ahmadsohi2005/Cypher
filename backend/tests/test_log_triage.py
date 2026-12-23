@@ -140,5 +140,69 @@ timestamp=2026-12-23T12:00:02Z level=ERROR service=auth-api event=login_failed u
                 )
 
 
+class LogRouterUploadTests(unittest.TestCase):
+    def setUp(self):
+        import base64
+
+        from fastapi.testclient import TestClient
+
+        from app.core.auth import get_current_user
+        from app.main import app
+
+        self.base64 = base64
+        self.get_current_user = get_current_user
+        self.app = app
+        self.previous_override = app.dependency_overrides.get(get_current_user)
+        app.dependency_overrides[get_current_user] = lambda: {
+            "sub": "test-user",
+            "email": "test@example.com",
+        }
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        if self.previous_override is None:
+            self.app.dependency_overrides.pop(self.get_current_user, None)
+        else:
+            self.app.dependency_overrides[self.get_current_user] = self.previous_override
+
+    def test_base64_json_upload_analyzes_traversal_payload(self):
+        sample = (
+            '192.168.1.105 - - [19/Aug/2026:10:14:22 +0000] '
+            '"GET /index.php?id=1\' UNION SELECT null, username, password FROM users-- HTTP/1.1" '
+            '200 4522 "-" "Mozilla/5.0"\n'
+            '10.0.0.45 - - [19/Aug/2026:10:14:25 +0000] '
+            '"GET /../../etc/passwd HTTP/1.1" 404 231 "-" "sqlmap/1.6.4"\n'
+        )
+        response = self.client.post(
+            "/api/logs/analyze-base64",
+            json={
+                "filename": "web-attacks.log",
+                "content_base64": self.base64.b64encode(sample.encode("utf-8")).decode("ascii"),
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["summary"]["total_lines"], 2)
+        self.assertEqual(body["summary"]["http_status_codes"], {"200": 1, "404": 1})
+        self.assertIn("Path Traversal / LFI", body["summary"]["threat_distribution"])
+
+    def test_base64_json_upload_rejects_invalid_encoding(self):
+        response = self.client.post(
+            "/api/logs/analyze-base64",
+            json={"filename": "logs.txt", "content_base64": "!!!not-base64!!!"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["detail"], "Invalid base64 log content.")
+
+    def test_multipart_upload_endpoint_still_works(self):
+        sample = '192.168.1.10 - - [15/Jan/2025:10:23:45 +0000] "GET /index.html HTTP/1.1" 200 2326 "-" "Mozilla/5.0"\n'
+        response = self.client.post(
+            "/api/logs/analyze",
+            files={"upload": ("access.log", sample.encode("utf-8"))},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["summary"]["total_lines"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

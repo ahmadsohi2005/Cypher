@@ -52,15 +52,29 @@ Aug 19 12:00:04 edge-fw kernel: [UFW BLOCK] IN=eth0 OUT= MAC=00:1a:2b:3c:4d:5e S
 const countLines = (value) =>
     value ? value.replace(/(?:\r\n|\r|\n)$/, '').split(/\r\n|\r|\n/).length : 0;
 
+// Convert arbitrary file bytes to base64 in chunks (spreading a whole 25 MB file into
+// String.fromCharCode would exceed the JS argument limit).
+const toBase64 = async (blob) => {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const chunkSize = 0x8000;
+    let binary = '';
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+    }
+    return btoa(binary);
+};
+
 // Render's free tier can drop the first connection while waking up. Retry transport-level
-// failures once (never HTTP responses) with the same idempotent FormData payload.
-const postLogAnalysis = async (formData) => {
+// failures once (never HTTP responses) with the same idempotent payload.
+// Base64 JSON avoids WAF false positives on attack signatures inside the uploaded log text.
+const postLogAnalysis = async (upload) => {
+    const payload = {
+        filename: upload.name,
+        content_base64: await toBase64(upload),
+    };
     for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
-            // Override apiClient's application/json default; axios removes the boundary-less
-            // multipart header so the browser sets the correct boundary automatically.
-            return await apiClient.post('/api/logs/analyze', formData, {
-                headers: { 'Content-Type': 'multipart/form-data' },
+            return await apiClient.post('/api/logs/analyze-base64', payload, {
                 timeout: 120000,
             });
         } catch (requestError) {
@@ -137,9 +151,7 @@ export default function LogAnalyzer() {
                 'pasted-logs.txt',
                 { type: 'text/plain' }
             );
-            const formData = new FormData();
-            formData.append('upload', upload, upload.name);
-            const res = await postLogAnalysis(formData);
+            const res = await postLogAnalysis(upload);
             setResults(res.data);
             setUploadedFileMeta((current) =>
                 current ? { ...current, lines: res.data.summary.total_lines } : current
@@ -164,6 +176,10 @@ export default function LogAnalyzer() {
             } else if (!API_ROOT && !import.meta.env.DEV) {
                 setError(
                     'Backend API URL is not configured for this deployment. Set VITE_API_BASE_URL or VITE_API_URL, then rebuild and redeploy the frontend.'
+                );
+            } else if (err.response.status === 403) {
+                setError(
+                    'The deployment firewall blocked this request (HTTP 403). Try a different log file or check the backend WAF rules.'
                 );
             } else if (err.response) {
                 setError(`Log analysis request failed with HTTP ${err.response.status}. Check the backend logs.`);
