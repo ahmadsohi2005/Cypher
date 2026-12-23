@@ -52,6 +52,28 @@ Aug 19 12:00:04 edge-fw kernel: [UFW BLOCK] IN=eth0 OUT= MAC=00:1a:2b:3c:4d:5e S
 const countLines = (value) =>
     value ? value.replace(/(?:\r\n|\r|\n)$/, '').split(/\r\n|\r|\n/).length : 0;
 
+// Render's free tier can drop the first connection while waking up. Retry transport-level
+// failures once (never HTTP responses) with the same idempotent FormData payload.
+const postLogAnalysis = async (formData) => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+            // Override apiClient's application/json default; axios removes the boundary-less
+            // multipart header so the browser sets the correct boundary automatically.
+            return await apiClient.post('/api/logs/analyze', formData, {
+                headers: { 'Content-Type': 'multipart/form-data' },
+                timeout: 120000,
+            });
+        } catch (requestError) {
+            const transient = !requestError.response && requestError.code !== 'ECONNABORTED';
+            if (attempt === 0 && transient) {
+                await new Promise((resolve) => setTimeout(resolve, 1500));
+                continue;
+            }
+            throw requestError;
+        }
+    }
+};
+
 export default function LogAnalyzer() {
     const [hasRawLogs, setHasRawLogs] = useState(false);
     const [hasSelectedFile, setHasSelectedFile] = useState(false);
@@ -117,12 +139,7 @@ export default function LogAnalyzer() {
             );
             const formData = new FormData();
             formData.append('upload', upload, upload.name);
-            // Override apiClient's application/json default; axios removes the boundary-less
-            // multipart header so the browser sets the correct boundary automatically.
-            const res = await apiClient.post('/api/logs/analyze', formData, {
-                headers: { 'Content-Type': 'multipart/form-data' },
-                timeout: 120000,
-            });
+            const res = await postLogAnalysis(formData);
             setResults(res.data);
             setUploadedFileMeta((current) =>
                 current ? { ...current, lines: res.data.summary.total_lines } : current
@@ -153,8 +170,10 @@ export default function LogAnalyzer() {
             } else if (err.code === 'ECONNABORTED') {
                 setError('Log analysis timed out. Check that the backend is running and try again.');
             } else {
+                const code = err.code ? ` (${err.code})` : '';
                 setError(
-                    'Could not reach the analysis API. Start the backend locally, or verify VITE_API_BASE_URL and backend CORS settings.'
+                    `Could not reach the analysis API at ${API_ROOT || 'this deployment'}${code}. ` +
+                    'The backend may be waking up from sleep or blocking the request; please retry in a moment.'
                 );
             }
         } finally {
