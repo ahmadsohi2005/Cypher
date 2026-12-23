@@ -15,27 +15,32 @@ router = APIRouter(
 class URLScanRequest(BaseModel):
     url: str
 
+
+async def _validated_scan_target(url: str) -> tuple[str, list[str]]:
+    try:
+        return await asyncio.to_thread(url_analyzer.validate_public_target, url)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
 @router.post("/url")
 async def scan_url(req: URLScanRequest):
     """Handles VirusTotal and AlienVault OTX checks."""
-    if not req.url.startswith(("http://", "https://")):
-        req.url = "http://" + req.url
-    
-    result = await scanner_utils.async_scan_url_combined(req.url)
+    normalized_url, _ = await _validated_scan_target(req.url)
+    result = await scanner_utils.async_scan_url_combined(normalized_url)
     return result
 
 @router.post("/advanced")
 async def run_advanced_url_scan(req: URLScanRequest):
     """Handles Visual Capture, SSL Inspection, and Typosquatting checks."""
-    if not req.url.startswith(("http://", "https://")):
-        req.url = "http://" + req.url
+    normalized_url, resolved_ips = await _validated_scan_target(req.url)
 
     # Fire off the network-heavy tasks simultaneously
-    ssl_task = url_analyzer.async_ssl_inspect(req.url)
-    screenshot_task = url_analyzer.async_capture_screenshot(req.url)
+    ssl_task = url_analyzer.async_ssl_inspect(normalized_url, resolved_ips)
+    screenshot_task = url_analyzer.async_capture_screenshot(normalized_url)
     
     # The typosquatting check is pure math and fast enough to run instantly
-    phishing_result = url_analyzer.check_typosquatting(req.url)
+    phishing_result = url_analyzer.check_typosquatting(normalized_url)
     
     # Wait for the network tasks to finish
     ssl_result, screenshot_result = await asyncio.gather(
@@ -50,7 +55,7 @@ async def run_advanced_url_scan(req: URLScanRequest):
         screenshot_result = {"status": "failed", "error": "Visual capture could not be completed."}
     
     return {
-        "target": req.url,
+        "target": normalized_url,
         "phishing": phishing_result,
         "ssl": ssl_result,
         "visual_capture": screenshot_result
