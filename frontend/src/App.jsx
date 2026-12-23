@@ -25,6 +25,7 @@ import {
   Lock,
   RefreshCw,
   Inbox,
+  Fingerprint,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import ActivitySidebar from './components/ActivitySidebar';
@@ -41,6 +42,7 @@ const NAV_ITEMS = [
   { id: 'scanner', label: 'URL Scanner', icon: Link2 },
   { id: 'osint', label: 'OSINT Recon', icon: Radar },
   { id: 'logs', label: 'SIEM Log Analyzer', icon: FileText },
+  { id: 'response', label: 'DFIR & Response', icon: Fingerprint },
 ];
 
 const VIEW_LABELS = {
@@ -49,6 +51,7 @@ const VIEW_LABELS = {
   scanner: 'URL Threat Scanner',
   osint: 'OSINT Reconnaissance',
   logs: 'SIEM Log Analyzer',
+  response: 'DFIR & Response',
 };
 
 const MODULE_COMPONENTS = {
@@ -56,6 +59,7 @@ const MODULE_COMPONENTS = {
   scanner: memo(lazy(() => import('./components/ScannerTool'))),
   osint: memo(lazy(() => import('./components/OsintTool'))),
   logs: memo(lazy(() => import('./components/LogAnalyzer'))),
+  response: memo(lazy(() => import('./components/ResponseWorkbench'))),
 };
 
 const SEVERITY_BADGES = {

@@ -158,6 +158,72 @@ FIREWALL_ACTION_REGEX = re.compile(
     re.IGNORECASE,
 )
 
+DETECTION_EXPLANATIONS = {
+    "SQL Injection (SQLi)": "The event contains SQL injection markers such as UNION SELECT or a SQL control expression.",
+    "Cross-Site Scripting (XSS)": "The event contains script execution markers such as a script tag or an inline event handler.",
+    "Path Traversal / LFI": "The event contains path traversal markers or references to sensitive local files.",
+    "Automated Scanner Activity": "The event identifies a commonly used web scanning tool in its request or user agent.",
+    "Sensitive File Probing": "The request targets a commonly sensitive file or repository path.",
+    "SSH Failed Login": "The event records an unsuccessful SSH authentication attempt.",
+    "SSH Accepted Login": "The event records a successful SSH authentication attempt.",
+    "SSH Invalid User Probing": "The event records an SSH authentication attempt for an invalid account.",
+    "Sudo Command Execution": "The event records a command executed through sudo.",
+    "Windows Logon Failure (Event 4625)": "Windows Event 4625 records an unsuccessful logon attempt.",
+    "Windows Security Log Cleared (Event 1102/104)": "The event indicates that a Windows audit or system log was cleared.",
+    "Windows New Service Installed (Event 7045)": "The event indicates that a new Windows service was installed.",
+    "Windows User Account Created (Event 4720)": "The event indicates that a Windows user account was created.",
+    "Windows Admin Group Modification (Event 4728/4732/4756)": "The event indicates that an account was added to a security-enabled group.",
+    "Windows Suspicious Process Execution (Event 4688)": "The event records process creation matching a suspicious process pattern.",
+    "Suspicious PowerShell Script Block (Event 4104)": "The event contains PowerShell script markers associated with encoded or dynamic execution.",
+    "Windows Audit Policy Changed (Event 4719)": "The event indicates that the Windows audit policy changed.",
+    "Windows Scheduled Task Created (Event 4698)": "The event indicates that a scheduled task was created.",
+    "Windows Account Locked Out (Event 4740)": "The event indicates that a Windows account was locked out.",
+    "Firewall Traffic Blocked": "The event records a firewall block, drop, deny, or reject action.",
+}
+
+MITRE_TECHNIQUES = {
+    "Automated Scanner Activity": {"id": "T1595", "name": "Active Scanning"},
+    "SSH Failed Login": {"id": "T1110", "name": "Brute Force"},
+    "SSH Invalid User Probing": {"id": "T1110", "name": "Brute Force"},
+    "Windows Logon Failure (Event 4625)": {"id": "T1110", "name": "Brute Force"},
+    "Windows Security Log Cleared (Event 1102/104)": {
+        "id": "T1070.001",
+        "name": "Clear Windows Event Logs",
+    },
+    "Windows New Service Installed (Event 7045)": {
+        "id": "T1543.003",
+        "name": "Windows Service",
+    },
+    "Windows User Account Created (Event 4720)": {
+        "id": "T1136.001",
+        "name": "Local Account",
+    },
+    "Windows Admin Group Modification (Event 4728/4732/4756)": {
+        "id": "T1098",
+        "name": "Account Manipulation",
+    },
+    "Suspicious PowerShell Script Block (Event 4104)": {
+        "id": "T1059.001",
+        "name": "PowerShell",
+    },
+    "Windows Scheduled Task Created (Event 4698)": {
+        "id": "T1053.005",
+        "name": "Scheduled Task",
+    },
+    "Sudo Command Execution": {
+        "id": "T1548.003",
+        "name": "Sudo and Sudo Caching",
+    },
+    "Path Traversal / LFI": {
+        "id": "T1190",
+        "name": "Exploit Public-Facing Application",
+    },
+    "SQL Injection (SQLi)": {
+        "id": "T1190",
+        "name": "Exploit Public-Facing Application",
+    },
+}
+
 
 def _local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
@@ -495,6 +561,25 @@ def _detect_record(record: dict[str, Any]) -> list[dict[str, Any]]:
             "provider": record.get("provider"),
             "channel": record.get("channel"),
             "computer": record.get("computer"),
+            "asset": (
+                record.get("computer")
+                or record.get("source_ip")
+                or record.get("destination_ip")
+                or record.get("user")
+            ),
+            "direction": (
+                "source_to_destination"
+                if record.get("source_ip") and record.get("destination_ip")
+                else "source_only"
+                if record.get("source_ip")
+                else "destination_only"
+                if record.get("destination_ip")
+                else "unknown"
+            ),
+            "reason": DETECTION_EXPLANATIONS.get(
+                threat, f"The event matched the {threat} detection rule."
+            ),
+            "mitre": MITRE_TECHNIQUES.get(threat),
             **details,
             "raw": record["raw"],
         }

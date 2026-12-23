@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import apiClient from '../utils/apiClient';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -58,6 +58,9 @@ export default function LogAnalyzer() {
     const [error, setError] = useState('');
     const [copiedKey, setCopiedKey] = useState(null);
     const [searchFilter, setSearchFilter] = useState('');
+    const [groupRepeated, setGroupRepeated] = useState(true);
+    const [baselineMinimum, setBaselineMinimum] = useState(1);
+    const [correlationThreshold, setCorrelationThreshold] = useState(3);
     const [lineCount, setLineCount] = useState(0);
     const fileInputRef = useRef(null);
     const textAreaRef = useRef(null);
@@ -178,7 +181,7 @@ export default function LogAnalyzer() {
         setResults(null);
     };
 
-    const filteredEvents =
+    const filteredEvents = useMemo(() =>
         results?.flagged_events?.filter((event) => {
             if (!searchFilter.trim()) return true;
             const query = searchFilter.toLowerCase();
@@ -187,9 +190,48 @@ export default function LogAnalyzer() {
                 event.raw?.toLowerCase().includes(query) ||
                 event.severity?.toLowerCase().includes(query) ||
                 event.category?.toLowerCase().includes(query) ||
+                event.reason?.toLowerCase().includes(query) ||
+                event.asset?.toLowerCase().includes(query) ||
+                event.mitre?.id?.toLowerCase().includes(query) ||
                 String(event.line).includes(query)
             );
-        }) || [];
+        }) || [],
+    [results, searchFilter]);
+
+    const triageGroups = useMemo(() => {
+        const groups = new Map();
+        filteredEvents.forEach((event) => {
+            const key = [
+                event.threat,
+                event.source_ip || '',
+                event.destination_ip || '',
+                event.asset || '',
+            ].join('|');
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(event);
+        });
+
+        return Array.from(groups.values())
+            .filter((events) => events.length >= baselineMinimum)
+            .flatMap((events) =>
+                groupRepeated
+                    ? [{ ...events[0], occurrences: events.length, evidence: events.slice(0, 3) }]
+                    : events.map((event) => ({ ...event, occurrences: 1, evidence: [event] }))
+            );
+    }, [filteredEvents, baselineMinimum, groupRepeated]);
+
+    const correlatedAuthSources = useMemo(() => {
+        const sources = new Map();
+        (results?.flagged_events || []).filter((event) => event.failed_auth === 'true')
+            .forEach((event) => {
+                const source = event.source_ip || `User: ${event.user || 'Unknown'}`;
+                if (!sources.has(source)) sources.set(source, []);
+                sources.get(source).push(event);
+            });
+        return Array.from(sources.entries())
+            .filter(([, events]) => events.length >= correlationThreshold)
+            .map(([source, events]) => ({ source, events }));
+    }, [results, correlationThreshold]);
 
     return (
         <section
@@ -532,6 +574,78 @@ export default function LogAnalyzer() {
                                 </div>
                             )}
 
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                <section className="p-5 bg-slate-950/80 border border-slate-800 rounded-2xl">
+                                    <h2 className="text-sm font-bold text-white mb-3">Noise reduction &amp; baseline controls</h2>
+                                    <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+                                        <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+                                            <input
+                                                type="checkbox"
+                                                checked={groupRepeated}
+                                                onChange={(event) => setGroupRepeated(event.target.checked)}
+                                                className="accent-emerald-400"
+                                            />
+                                            Group repeated detections by signature and asset
+                                        </label>
+                                        <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+                                            Minimum matches
+                                            <input
+                                                type="number"
+                                                min="1"
+                                                max="100"
+                                                value={baselineMinimum}
+                                                onChange={(event) =>
+                                                    setBaselineMinimum(Math.min(100, Math.max(1, Number(event.target.value) || 1)))
+                                                }
+                                                className="w-16 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-white"
+                                            />
+                                        </label>
+                                    </div>
+                                    <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
+                                        The threshold applies to this upload only; it is a tuning control, not a learned historical baseline.
+                                        Grouped cards retain up to three raw evidence lines.
+                                    </p>
+                                </section>
+
+                                <section className="p-5 bg-slate-950/80 border border-slate-800 rounded-2xl">
+                                    <div className="flex flex-wrap items-center justify-between gap-3">
+                                        <div>
+                                            <h2 className="text-sm font-bold text-white">Multi-event correlation rule</h2>
+                                            <p className="mt-1 text-[11px] text-slate-400">
+                                                Correlate failed logins sharing a source within this uploaded dataset.
+                                            </p>
+                                        </div>
+                                        <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+                                            Threshold
+                                            <input
+                                                type="number"
+                                                min="2"
+                                                max="100"
+                                                value={correlationThreshold}
+                                                onChange={(event) =>
+                                                    setCorrelationThreshold(Math.min(100, Math.max(2, Number(event.target.value) || 2)))
+                                                }
+                                                className="w-16 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-white"
+                                            />
+                                        </label>
+                                    </div>
+                                    <div className="mt-3 space-y-2">
+                                        {correlatedAuthSources.length ? (
+                                            correlatedAuthSources.map(({ source, events }) => (
+                                                <div key={source} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-950/20 px-3 py-2 text-xs">
+                                                    <span className="font-mono text-amber-100">{source}</span>
+                                                    <span className="font-mono text-amber-300">
+                                                        {events.length} failed events · lines {events.map((event) => event.line).join(', ')}
+                                                    </span>
+                                                </div>
+                                            ))
+                                        ) : (
+                                            <p className="text-xs text-slate-500">No source meets the current correlation threshold.</p>
+                                        )}
+                                    </div>
+                                </section>
+                            </div>
+
                             {/* Top IPs & Signatures */}
                             <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
                                 <div className="p-5 bg-slate-950/80 border border-slate-800 rounded-2xl">
@@ -652,12 +766,12 @@ export default function LogAnalyzer() {
                                 </div>
                             </div>
 
-                            {/* Triaged Events Stream */}
+                            {/* Explainable Triage Cards */}
                             <div className="p-5 bg-slate-950/80 border border-slate-800 rounded-2xl">
                                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
                                     <h2 className="text-base font-bold text-white flex items-center gap-2">
                                         <Activity className="w-5 h-5 text-emerald-300" aria-hidden="true" />
-                                        Triaged Security Event Feed
+                                        Explainable Triage Cards
                                     </h2>
                                     <div className="flex items-center gap-2 w-full sm:w-auto">
                                         <div className="relative flex-1 sm:w-64">
@@ -672,7 +786,7 @@ export default function LogAnalyzer() {
                                                 type="text"
                                                 value={searchFilter}
                                                 onChange={(e) => setSearchFilter(e.target.value)}
-                                                placeholder="Filter by threat, severity, line..."
+                                                placeholder="Filter by threat, asset, MITRE ID..."
                                                 className="w-full pl-9 pr-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono text-white placeholder-slate-400 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/30"
                                             />
                                         </div>
@@ -690,16 +804,18 @@ export default function LogAnalyzer() {
                                 </div>
 
                                 <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-slate-700">
-                                    {filteredEvents.length > 0 ? (
-                                        filteredEvents.slice(0, 200).map((event, idx) => (
+                                    {triageGroups.length > 0 ? (
+                                        triageGroups.slice(0, 200).map((event, idx) => (
                                             <div
-                                                key={idx}
+                                                key={`${event.threat}-${event.line}-${event.asset || idx}`}
                                                 className="p-3.5 bg-slate-900/90 border border-slate-800 rounded-xl flex flex-col gap-2 text-xs hover:border-slate-600 transition-colors"
                                             >
                                                 <div className="flex flex-wrap justify-between items-center gap-2">
                                                     <div className="flex items-center gap-2">
                                                         <span className="px-2 py-0.5 bg-slate-950 border border-slate-700 text-slate-300 font-mono font-bold rounded text-[11px]">
-                                                            LINE {event.line}
+                                                            {event.occurrences > 1
+                                                                ? `${event.occurrences} MATCHES`
+                                                                : `LINE ${event.line}`}
                                                         </span>
                                                         <span className="font-bold text-rose-300 font-mono">
                                                             {event.threat}
@@ -707,6 +823,11 @@ export default function LogAnalyzer() {
                                                         {event.user && (
                                                             <span className="text-slate-300 font-mono">
                                                                 User: {event.user}
+                                                            </span>
+                                                        )}
+                                                        {event.asset && (
+                                                            <span className="text-cyan-200 font-mono">
+                                                                Asset: {event.asset}
                                                             </span>
                                                         )}
                                                     </div>
@@ -737,8 +858,40 @@ export default function LogAnalyzer() {
                                                         </button>
                                                     </div>
                                                 </div>
-                                                <div className="bg-slate-950/80 p-2.5 rounded-lg border border-slate-800 font-mono text-slate-200 text-[11px] break-all leading-relaxed">
-                                                    {event.raw}
+                                                <p className="text-slate-300 leading-relaxed">
+                                                    <strong className="text-slate-100">Why flagged:</strong>{' '}
+                                                    {event.reason || `The event matched the ${event.threat} detection rule.`}
+                                                </p>
+                                                <div className="flex flex-wrap gap-2 text-[10px] font-mono">
+                                                    {event.mitre ? (
+                                                        <span className="rounded border border-violet-500/30 bg-violet-500/10 px-2 py-1 text-violet-200">
+                                                            Possible ATT&amp;CK mapping: {event.mitre.id} · {event.mitre.name}
+                                                        </span>
+                                                    ) : (
+                                                        <span className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-400">
+                                                            No specific MITRE mapping
+                                                        </span>
+                                                    )}
+                                                    <span className="rounded border border-sky-500/25 bg-sky-500/10 px-2 py-1 text-sky-200">
+                                                        {event.direction === 'source_to_destination'
+                                                            ? `Source ${event.source_ip} → Destination ${event.destination_ip}`
+                                                            : event.direction === 'source_only'
+                                                              ? `Source ${event.source_ip} · destination not present`
+                                                              : event.direction === 'destination_only'
+                                                                ? `Destination ${event.destination_ip} · source not present`
+                                                                : `Direction unavailable · line ${event.line}`}
+                                                    </span>
+                                                </div>
+                                                <div className="space-y-1">
+                                                    {event.evidence.map((evidence, evidenceIndex) => (
+                                                        <div
+                                                            key={`${evidence.line}-${evidenceIndex}`}
+                                                            className="bg-slate-950/80 p-2.5 rounded-lg border border-slate-800 font-mono text-slate-200 text-[11px] break-all leading-relaxed"
+                                                        >
+                                                            <span className="mr-2 text-slate-500">LINE {evidence.line}</span>
+                                                            {evidence.raw}
+                                                        </div>
+                                                    ))}
                                                 </div>
                                             </div>
                                         ))
@@ -747,9 +900,9 @@ export default function LogAnalyzer() {
                                             No events match the current filter.
                                         </p>
                                     )}
-                                    {filteredEvents.length > 200 && (
+                                    {triageGroups.length > 200 && (
                                         <p className="text-center text-xs text-slate-400 font-mono">
-                                            Showing 200 of {filteredEvents.length.toLocaleString()} matching detections.
+                                            Showing 200 of {triageGroups.length.toLocaleString()} matching triage cards.
                                             Refine your filter to view the rest.
                                         </p>
                                     )}
