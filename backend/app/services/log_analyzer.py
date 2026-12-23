@@ -154,8 +154,29 @@ USER_FIELD_REGEX = re.compile(
     r"\s*[:=]\s*[\"']?([^,;\t\r\n\"']+)",
     re.IGNORECASE,
 )
+KEY_VALUE_REGEX = re.compile(
+    r"""(?P<key>[A-Za-z_@][A-Za-z0-9_.@-]*)\s*=\s*(?:"(?P<double>[^"]*)"|'(?P<single>[^']*)'|(?P<bare>[^\s,;]+))"""
+)
+APP_LOG_LEVEL_REGEX = re.compile(
+    r"^(?:\S+\s+){0,4}\[?(?P<level>FATAL|CRITICAL|ERROR|SEVERE)\]?(?=\s|:|\])",
+    re.IGNORECASE,
+)
+APP_AUTH_FAILURE_REGEX = re.compile(
+    r"\b(?:auth(?:entication)?|login|logon)[\s_.:-]*"
+    r"(?:failed|failure|denied|invalid|error)\b|"
+    r"\b(?:failed|failure|denied|invalid|error)[\s_.:-]*"
+    r"(?:auth(?:entication)?|login|logon)\b",
+    re.IGNORECASE,
+)
+APP_RUNTIME_ERROR_REGEX = re.compile(
+    r"\b(?:uncaught|unhandled)\s+(?:exception|error)\b|"
+    r"\b(?:traceback|stack trace|panic:|outofmemoryerror|out of memory)\b|"
+    r"\b(?:database|db)\s+(?:connection|connectivity)\s+"
+    r"(?:error|failed|failure)\b",
+    re.IGNORECASE,
+)
 FIREWALL_ACTION_REGEX = re.compile(
-    r"\b(?:UFW\s+BLOCK|DROP|DENY|REJECT|FIREWALL_BLOCKED)\b",
+    r"\b(?:UFW\s+BLOCK|BLOCK(?:ED)?|DROP|DENY|REJECT|FIREWALL_BLOCKED)\b",
     re.IGNORECASE,
 )
 
@@ -169,6 +190,8 @@ DETECTION_EXPLANATIONS = {
     "SSH Accepted Login": "The event records a successful SSH authentication attempt.",
     "SSH Invalid User Probing": "The event records an SSH authentication attempt for an invalid account.",
     "Sudo Command Execution": "The event records a command executed through sudo.",
+    "Application Authentication Failure": "The application recorded a failed, denied, or invalid authentication attempt.",
+    "Application Error": "The application log reports an error-level event or an unhandled runtime failure.",
     "Windows Logon Failure (Event 4625)": "Windows Event 4625 records an unsuccessful logon attempt.",
     "Windows Security Log Cleared (Event 1102/104)": "The event indicates that a Windows audit or system log was cleared.",
     "Windows New Service Installed (Event 7045)": "The event indicates that a new Windows service was installed.",
@@ -215,6 +238,7 @@ MITRE_TECHNIQUES = {
         "id": "T1548.003",
         "name": "Sudo and Sudo Caching",
     },
+    "Application Authentication Failure": {"id": "T1110", "name": "Brute Force"},
     "Path Traversal / LFI": {
         "id": "T1190",
         "name": "Exploit Public-Facing Application",
@@ -295,6 +319,27 @@ def _user_from_text(text: str) -> str | None:
     return user if user.lower() not in {"-", "unknown", "n/a", "system"} else None
 
 
+def _key_value_fields(text: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for match in KEY_VALUE_REGEX.finditer(text):
+        value = match.group("double") or match.group("single") or match.group("bare")
+        if value is not None:
+            fields[match.group("key").lower()] = value.strip()
+    return fields
+
+
+def _application_log_level(line: str, fields: dict[str, str]) -> str | None:
+    level = fields.get("level") or fields.get("severity")
+    if level:
+        return level.upper()
+    match = APP_LOG_LEVEL_REGEX.search(line)
+    return match.group("level").upper() if match else None
+
+
+def _valid_http_status(value: str | None) -> str | None:
+    return value if value and re.fullmatch(r"\d{3}", value) else None
+
+
 def _normalize_json_record(data: Any, line_number: int, raw_text: str | None = None) -> dict[str, Any]:
     flattened = _flatten_json(data)
     source_ip = _valid_ip(
@@ -326,6 +371,10 @@ def _normalize_json_record(data: Any, line_number: int, raw_text: str | None = N
     channel = _pick(flattened, "channel", "log.channel", "event.channel")
     computer = _pick(flattened, "computer", "host.name", "hostname")
     timestamp = _pick(flattened, "timecreated.systemtime", "timestamp", "@timestamp", "time")
+    level = _pick(flattened, "log.level", "level", "severity")
+    http_status = _valid_http_status(
+        _pick(flattened, "http.response.status_code", "http_status", "status_code", "status")
+    )
 
     return {
         "line": line_number,
@@ -339,9 +388,11 @@ def _normalize_json_record(data: Any, line_number: int, raw_text: str | None = N
         "provider": provider,
         "channel": channel,
         "computer": computer,
+        "level": level.upper() if level else None,
         "searchable": " ".join(
             _string_value(value) or "" for value in flattened.values()
         ),
+        "http_status": http_status,
     }
 
 
@@ -422,13 +473,41 @@ def _parse_xml_events(text: str) -> list[dict[str, Any]] | None:
 
 def _normalize_text_record(line: str, line_number: int) -> dict[str, Any]:
     apache_match = APACHE_REGEX.match(line)
+    fields = _key_value_fields(line)
     source_ip = _valid_ip(apache_match.group("ip")) if apache_match else None
     if not source_ip:
         source_ip = _ip_from_patterns(line, SOURCE_IP_PATTERNS)
+    if not source_ip:
+        source_ip = _valid_ip(
+            fields.get("source_ip")
+            or fields.get("src_ip")
+            or fields.get("src")
+            or fields.get("client_ip")
+            or fields.get("remote_addr")
+        )
     destination_ip = _ip_from_patterns(line, DESTINATION_IP_PATTERNS)
+    if not destination_ip:
+        destination_ip = _valid_ip(
+            fields.get("destination_ip")
+            or fields.get("dst_ip")
+            or fields.get("dst")
+            or fields.get("dest_ip")
+        )
 
     event_id_match = EVENT_ID_REGEX.search(line)
-    user = _user_from_text(line)
+    event_id = (
+        event_id_match.group(1)
+        if event_id_match
+        else fields.get("event_id") or fields.get("eventid") or fields.get("event_code")
+    )
+    user = (
+        fields.get("user")
+        or fields.get("username")
+        or fields.get("account")
+        or fields.get("account_name")
+        or fields.get("actor")
+        or _user_from_text(line)
+    )
     for name, pattern in AUTH_PATTERNS.items():
         auth_match = pattern.search(line)
         if auth_match:
@@ -452,13 +531,35 @@ def _normalize_text_record(line: str, line_number: int) -> dict[str, Any]:
         "source_ip": source_ip,
         "destination_ip": destination_ip,
         "user": user,
-        "event_id": event_id_match.group(1) if event_id_match else None,
-        "timestamp": timestamp_match.group(1) if timestamp_match else None,
-        "provider": provider_match.group(1).strip() if provider_match else None,
+        "event_id": event_id,
+        "timestamp": (
+            timestamp_match.group(1)
+            if timestamp_match
+            else fields.get("timestamp")
+            or fields.get("@timestamp")
+            or fields.get("ts")
+            or fields.get("time")
+        ),
+        "provider": (
+            provider_match.group(1).strip()
+            if provider_match
+            else fields.get("provider") or fields.get("service") or fields.get("application")
+        ),
         "channel": channel_match.group(1).strip() if channel_match else None,
-        "computer": computer_match.group(1).strip() if computer_match else None,
+        "computer": (
+            computer_match.group(1).strip()
+            if computer_match
+            else fields.get("host") or fields.get("hostname") or fields.get("service")
+        ),
+        "level": _application_log_level(line, fields),
         "searchable": line,
-        "http_status": apache_match.group("status") if apache_match else None,
+        "http_status": (
+            apache_match.group("status")
+            if apache_match
+            else _valid_http_status(
+                fields.get("http_status") or fields.get("status_code") or fields.get("status")
+            )
+        ),
     }
 
 
@@ -496,6 +597,26 @@ def _detect_record(record: dict[str, Any]) -> list[dict[str, Any]]:
         if match:
             severity = "High" if "Failed" in name or "Invalid" in name else "Medium"
             _add_detection(detections, name, "Linux Authentication", severity)
+
+    has_specific_auth_detection = any(
+        threat.startswith(("SSH Failed Login", "SSH Invalid User"))
+        for threat in detections
+    )
+    if APP_AUTH_FAILURE_REGEX.search(searchable) and not has_specific_auth_detection:
+        _add_detection(
+            detections,
+            "Application Authentication Failure",
+            "Application Authentication",
+            "High",
+        )
+
+    if record.get("level") in {"ERROR", "FATAL", "CRITICAL", "SEVERE"} or APP_RUNTIME_ERROR_REGEX.search(searchable):
+        _add_detection(
+            detections,
+            "Application Error",
+            "Application Health",
+            "Critical" if record.get("level") in {"FATAL", "CRITICAL"} else "Medium",
+        )
 
     event_rule = WINDOWS_EVENT_RULES.get(event_id)
     if event_rule:
@@ -548,7 +669,11 @@ def _detect_record(record: dict[str, Any]) -> list[dict[str, Any]]:
         )
 
     for threat, details in detections.items():
-        if threat.startswith("SSH Failed Login") or threat.startswith("SSH Invalid User"):
+        if (
+            threat.startswith("SSH Failed Login")
+            or threat.startswith("SSH Invalid User")
+            or threat == "Application Authentication Failure"
+        ):
             details["failed_auth"] = "true"
         elif event_id == "4625" and threat.startswith("Windows Logon Failure"):
             details["failed_auth"] = "true"

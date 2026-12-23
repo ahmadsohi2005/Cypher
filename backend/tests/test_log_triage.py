@@ -26,6 +26,51 @@ class LogTriageMetadataTests(unittest.TestCase):
             2,
         )
 
+    def test_combined_apache_logs_count_http_status_and_detect_encoded_payloads(self):
+        result = parse_and_analyze_logs(
+            """203.0.113.10 - - [23/Dec/2026:12:34:56 +0000] "GET /search?q=1%20UNION%20SELECT HTTP/1.1" 404 123 "-" "Mozilla/5.0"
+192.0.2.20 - - [23/Dec/2026:12:35:01 +0000] "GET /index.html HTTP/1.1" 200 512 "https://example.test/" "Mozilla/5.0\""""
+        )
+
+        self.assertEqual(result["summary"]["total_lines"], 2)
+        self.assertEqual(result["summary"]["http_status_codes"], {"404": 1, "200": 1})
+        self.assertEqual(result["summary"]["threat_distribution"]["SQL Injection (SQLi)"], 1)
+        self.assertEqual(result["flagged_events"][0]["source_ip"], "203.0.113.10")
+
+    def test_key_value_application_logs_extract_fields_and_correlate_failed_auth(self):
+        result = parse_and_analyze_logs(
+            """timestamp=2026-12-23T12:00:00Z level=ERROR service=auth-api event=login_failed username=alice src_ip=203.0.113.44 status=401 message="authentication failure"
+timestamp=2026-12-23T12:00:01Z level=ERROR service=auth-api event=login_failed username=admin src_ip=203.0.113.44 status=401 message="authentication failure"
+timestamp=2026-12-23T12:00:02Z level=ERROR service=auth-api event=login_failed username=root src_ip=203.0.113.44 status=401 message=authentication_failure"""
+        )
+
+        self.assertEqual(result["summary"]["http_status_codes"], {"401": 3})
+        self.assertEqual(result["summary"]["brute_force_alerts"][0]["failed_attempts"], 3)
+        self.assertEqual(result["summary"]["threat_distribution"]["Application Authentication Failure"], 3)
+        self.assertEqual(result["summary"]["threat_distribution"]["Application Error"], 3)
+        event = result["flagged_events"][0]
+        self.assertEqual(event["source_ip"], "203.0.113.44")
+        self.assertEqual(event["user"], "alice")
+        self.assertEqual(event["timestamp"], "2026-12-23T12:00:00Z")
+
+        plain_text_result = parse_and_analyze_logs(
+            "2026-12-23 12:01:00 ERROR com.example.Api - database connection failed"
+        )
+        self.assertEqual(
+            plain_text_result["summary"]["threat_distribution"]["Application Error"],
+            1,
+        )
+
+    def test_key_value_firewall_event_supports_action_blocked(self):
+        result = parse_and_analyze_logs(
+            "timestamp=2026-12-23T12:00:00Z action=blocked src_ip=198.51.100.10 dst_ip=192.0.2.5"
+        )
+
+        event = result["flagged_events"][0]
+        self.assertEqual(event["threat"], "Firewall Traffic Blocked")
+        self.assertEqual(event["source_ip"], "198.51.100.10")
+        self.assertEqual(event["destination_ip"], "192.0.2.5")
+
     def test_failed_ssh_login_has_explanation_and_attack_mapping(self):
         result = parse_and_analyze_logs(
             "Failed password for analyst from 203.0.113.10 port 22 ssh2"
