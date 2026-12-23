@@ -107,6 +107,38 @@ timestamp=2026-12-23T12:00:02Z level=ERROR service=auth-api event=login_failed u
 
         self.assertIsNone(result["flagged_events"][0]["mitre"])
 
+    def test_apache_request_with_spaces_keeps_source_ip_and_http_status(self):
+        result = parse_and_analyze_logs(
+            """192.168.1.105 - - [19/Aug/2026:10:14:22 +0000] "GET /index.php?id=1' UNION SELECT null, username, password FROM users-- HTTP/1.1" 200 4522 "-" "Mozilla/5.0"
+10.0.0.45 - - [19/Aug/2026:10:14:25 +0000] "GET /../../etc/passwd HTTP/1.1" 404 231 "-" "sqlmap/1.6.4\""""
+        )
+
+        self.assertEqual(result["summary"]["http_status_codes"], {"200": 1, "404": 1})
+        self.assertEqual(
+            {item["ip"]: item["count"] for item in result["summary"]["top_source_ips"]},
+            {"192.168.1.105": 1, "10.0.0.45": 1},
+        )
+        sqli = next(
+            event
+            for event in result["flagged_events"]
+            if event["threat"] == "SQL Injection (SQLi)"
+        )
+        self.assertEqual(sqli["source_ip"], "192.168.1.105")
+        self.assertEqual(sqli["asset"], "192.168.1.105")
+
+    def test_utf16_without_bom_is_decoded_before_analysis(self):
+        from app.api.log_router import _decode_text_upload
+
+        line = "Failed password for root from 203.0.113.10 port 22 ssh2\n"
+        for encoding in ("utf-16-le", "utf-16-be"):
+            with self.subTest(encoding=encoding):
+                decoded = _decode_text_upload(line.encode(encoding))
+                self.assertEqual(decoded.strip(), line.strip())
+                result = parse_and_analyze_logs(decoded)
+                self.assertEqual(
+                    result["summary"]["threat_distribution"]["SSH Failed Login"], 1
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

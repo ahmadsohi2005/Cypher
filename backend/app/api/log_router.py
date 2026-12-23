@@ -41,6 +41,17 @@ def _decode_text_upload(content: bytes) -> str:
         if content.startswith(b"<\x00") or content.startswith(b"\x00<"):
             encoding = "utf-16-le" if content.startswith(b"<\x00") else "utf-16-be"
             return content.decode(encoding)
+        # UTF-16 exports without a BOM are valid UTF-8 byte sequences containing
+        # NUL padding; detect endianness from the null positions before decoding.
+        sample = content[:2048]
+        null_count = sample.count(b"\x00")
+        if null_count >= 4 and null_count / len(sample) >= 0.1:
+            even_nulls = sum(
+                1 for index, byte in enumerate(sample) if byte == 0 and index % 2 == 0
+            )
+            odd_nulls = null_count - even_nulls
+            encoding = "utf-16-le" if odd_nulls > even_nulls else "utf-16-be"
+            return content.decode(encoding)
         return content.decode("utf-8-sig")
     except UnicodeDecodeError as error:
         raise HTTPException(

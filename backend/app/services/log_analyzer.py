@@ -116,7 +116,9 @@ SUSPICIOUS_SCRIPT = re.compile(
 
 APACHE_REGEX = re.compile(
     r'(?P<ip>\S+)\s+\S+\s+\S+\s+\[(?P<timestamp>[^\]]+)\]\s+'
-    r'"(?P<method>\S+)\s+(?P<path>\S+)\s+\S+"\s+'
+    # Request targets may contain literal spaces (e.g. SQLi/XSS payloads),
+    # so match up to the HTTP version instead of a single non-whitespace token.
+    r'"(?P<method>[A-Z]+)\s+(?P<path>(?:[^"\\]|\\.)*?)\s+HTTP/[0-9.]+"\s+'
     r'(?P<status>\d{3})\s+(?P<size>\S+)\s+"(?P<referrer>[^"]*)"'
     r'\s+"(?P<user_agent>[^"]*)"'
 )

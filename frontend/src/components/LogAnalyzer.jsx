@@ -49,6 +49,9 @@ Aug 19 12:00:03 edge-fw kernel: [UFW BLOCK] IN=eth0 OUT= MAC=00:1a:2b:3c:4d:5e S
 Aug 19 12:00:04 edge-fw kernel: [UFW BLOCK] IN=eth0 OUT= MAC=00:1a:2b:3c:4d:5e SRC=198.51.100.4 DST=192.168.1.10 PROTO=TCP DPT=3389`,
 };
 
+const countLines = (value) =>
+    value ? value.replace(/(?:\r\n|\r|\n)$/, '').split(/\r\n|\r|\n/).length : 0;
+
 export default function LogAnalyzer() {
     const [hasRawLogs, setHasRawLogs] = useState(false);
     const [hasSelectedFile, setHasSelectedFile] = useState(false);
@@ -81,7 +84,7 @@ export default function LogAnalyzer() {
         setSearchFilter('');
         clearTimeout(lineCountTimerRef.current);
         lineCountTimerRef.current = setTimeout(() => {
-            setLineCount(value ? value.split(/\r\n|\r|\n/).length : 0);
+            setLineCount(countLines(value));
         }, 250);
     };
 
@@ -114,8 +117,8 @@ export default function LogAnalyzer() {
             );
             const formData = new FormData();
             formData.append('upload', upload, upload.name);
+            // Let the browser/axios set the multipart boundary automatically.
             const res = await apiClient.post('/api/logs/analyze', formData, {
-                headers: { 'Content-Type': 'multipart/form-data' },
                 timeout: 120000,
             });
             setResults(res.data);
@@ -157,6 +160,8 @@ export default function LogAnalyzer() {
 
     const handleFileUpload = (e) => {
         const file = e.target.files?.[0];
+        // Reset the input so selecting the same file again still triggers onChange.
+        e.target.value = '';
         if (!file) return;
         selectedFileRef.current = file;
         setHasSelectedFile(true);
@@ -193,7 +198,7 @@ export default function LogAnalyzer() {
         const preset = PRESETS[presetKey];
         if (textAreaRef.current) textAreaRef.current.value = preset;
         setHasRawLogs(true);
-        setLineCount(preset.split(/\r\n|\r|\n/).length);
+        setLineCount(countLines(preset));
         clearTimeout(lineCountTimerRef.current);
         setUploadedFileMeta(null);
         setError('');
@@ -558,6 +563,33 @@ export default function LogAnalyzer() {
                                     </span>
                                 </div>
                             </div>
+
+                            {/* HTTP Status Distribution */}
+                            {Object.keys(results.summary.http_status_codes || {}).length > 0 && (
+                                <div className="p-4 bg-slate-950/80 border border-slate-800 rounded-2xl">
+                                    <div className="flex flex-wrap items-center gap-3">
+                                        <span className="text-xs font-mono uppercase tracking-wider text-slate-400">
+                                            HTTP Status Codes
+                                        </span>
+                                        {Object.entries(results.summary.http_status_codes).map(([code, count]) => (
+                                            <span
+                                                key={code}
+                                                className={`px-2.5 py-1 rounded-lg border font-mono text-xs font-bold ${
+                                                    code.startsWith('2')
+                                                        ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                                                        : code.startsWith('3')
+                                                          ? 'bg-sky-500/10 text-sky-300 border-sky-500/30'
+                                                          : code.startsWith('4')
+                                                            ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                                                            : 'bg-rose-500/10 text-rose-300 border-rose-500/30'
+                                                }`}
+                                            >
+                                                {code} · {count}
+                                            </span>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
 
                             {/* Brute-Force Banner */}
                             {results.summary.brute_force_alerts?.length > 0 && (
