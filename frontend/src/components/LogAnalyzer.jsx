@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useMemo } from 'react';
-import apiClient from '../utils/apiClient';
+import apiClient, { API_ROOT } from '../utils/apiClient';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     FileText,
@@ -76,6 +76,9 @@ export default function LogAnalyzer() {
         setHasSelectedFile(false);
         setUploadedFileMeta(null);
         setHasRawLogs(Boolean(value.trim()));
+        setResults(null);
+        setError('');
+        setSearchFilter('');
         clearTimeout(lineCountTimerRef.current);
         lineCountTimerRef.current = setTimeout(() => {
             setLineCount(value ? value.split(/\r\n|\r|\n/).length : 0);
@@ -131,7 +134,22 @@ export default function LogAnalyzer() {
                 fullResult: res.data,
             });
         } catch (err) {
-            setError(err.response?.data?.detail || 'Log analysis failed or backend is unreachable.');
+            const detail = err.response?.data?.detail;
+            if (typeof detail === 'string') {
+                setError(detail);
+            } else if (!API_ROOT && !import.meta.env.DEV) {
+                setError(
+                    'Backend API URL is not configured for this deployment. Set VITE_API_BASE_URL or VITE_API_URL, then rebuild and redeploy the frontend.'
+                );
+            } else if (err.response) {
+                setError(`Log analysis request failed with HTTP ${err.response.status}. Check the backend logs.`);
+            } else if (err.code === 'ECONNABORTED') {
+                setError('Log analysis timed out. Check that the backend is running and try again.');
+            } else {
+                setError(
+                    'Could not reach the analysis API. Start the backend locally, or verify VITE_API_BASE_URL and backend CORS settings.'
+                );
+            }
         } finally {
             setLoading(false);
         }
@@ -180,6 +198,9 @@ export default function LogAnalyzer() {
         setUploadedFileMeta(null);
         setError('');
         setResults(null);
+        setSearchFilter('');
+        setBaselineMinimum(1);
+        if (fileInputRef.current) fileInputRef.current.value = '';
     };
 
     const filteredEvents = useMemo(() =>
@@ -395,7 +416,8 @@ export default function LogAnalyzer() {
                             className="w-full p-4 bg-slate-900/90 border border-slate-700 rounded-xl font-mono text-xs sm:text-sm text-slate-100 placeholder-slate-400 focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/30 focus:outline-none scrollbar-thin scrollbar-thumb-slate-700 transition-all leading-relaxed disabled:opacity-50"
                         />
                         <p id="log-input-hint" className="mt-1 text-xs text-slate-400">
-                            Supports UTF-8/UTF-16 text, Event Viewer XML, and binary .evtx exports (up to 25 MB).
+                            Samples only fill the editor; click Execute SIEM Analysis to run them. You can also paste your own
+                            log lines. Supports UTF-8/UTF-16 text, Event Viewer XML, and binary .evtx exports (up to 25 MB).
                         </p>
                     </div>
 
@@ -898,7 +920,11 @@ export default function LogAnalyzer() {
                                         ))
                                     ) : (
                                         <p className="text-center py-8 text-slate-400 font-mono text-xs">
-                                            No events match the current filter.
+                                            {results.flagged_events.length === 0
+                                                ? 'Analysis completed; no known detection rules matched this input.'
+                                                : filteredEvents.length === 0
+                                                  ? 'No flagged events match the current search filter.'
+                                                  : 'No detections pass the current minimum-matches threshold.'}
                                         </p>
                                     )}
                                     {triageGroups.length > 200 && (

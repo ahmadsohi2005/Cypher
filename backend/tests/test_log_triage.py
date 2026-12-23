@@ -11,6 +11,7 @@ class LogTriageMetadataTests(unittest.TestCase):
 10.0.0.45 - - [19/Aug/2026:10:14:25 +0000] "GET /../../etc/passwd HTTP/1.1" 404 231 "-" "sqlmap/1.6.4"
 192.168.1.105 - - [19/Aug/2026:10:15:01 +0000] "GET /search?q=<script>alert('XSS')</script> HTTP/1.1" 200 1200 "-" "Mozilla/5.0"
 172.16.0.22 - - [19/Aug/2026:10:15:10 +0000] "GET /.env HTTP/1.1" 404 162 "-" "Nikto/2.1.6"
+203.0.113.22 - - [19/Aug/2026:10:15:30 +0000] "GET /search?q=1%20UNION%20SELECT HTTP/1.1" 404 231 "-" "Mozilla/5.0"
 192.168.1.50 - - [19/Aug/2026:10:16:00 +0000] "GET /dashboard HTTP/1.1" 200 8921 "-" "Mozilla/5.0"""
         )
 
@@ -20,6 +21,10 @@ class LogTriageMetadataTests(unittest.TestCase):
         self.assertIn("Cross-Site Scripting (XSS)", threats)
         self.assertIn("Sensitive File Probing", threats)
         self.assertIn("Automated Scanner Activity", threats)
+        self.assertEqual(
+            sum(event["threat"] == "SQL Injection (SQLi)" for event in result["flagged_events"]),
+            2,
+        )
 
     def test_failed_ssh_login_has_explanation_and_attack_mapping(self):
         result = parse_and_analyze_logs(

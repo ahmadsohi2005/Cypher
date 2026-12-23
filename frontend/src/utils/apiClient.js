@@ -7,7 +7,7 @@ const getBaseUrl = () => {
     if (envUrl) {
         return envUrl.endsWith('/') ? envUrl.slice(0, -1) : envUrl;
     }
-    return 'http://127.0.0.1:8000';
+    return import.meta.env.DEV ? 'http://127.0.0.1:8000' : '';
 };
 
 export const API_ROOT = getBaseUrl();

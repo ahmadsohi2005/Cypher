@@ -5,6 +5,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote_plus
 
 
 WEB_PATTERNS = {
@@ -476,6 +477,8 @@ def _add_detection(
 def _detect_record(record: dict[str, Any]) -> list[dict[str, Any]]:
     message = record.get("message") or ""
     searchable = record.get("searchable") or message
+    if re.search(r'"\s*(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s', searchable, re.IGNORECASE):
+        searchable = unquote_plus(searchable)
     event_id = str(record.get("event_id") or "")
     detections: dict[str, dict[str, str]] = {}
 
