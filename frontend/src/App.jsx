@@ -30,11 +30,24 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import ActivitySidebar from './components/ActivitySidebar';
 import Auth from './components/Auth';
+import BeginnerGuideModal from './components/BeginnerGuideModal';
 import ResetPasswordModal from './components/ResetPasswordModal';
 import { getHistory, clearHistory, HISTORY_PAGE_SIZE } from './utils/historyManager';
 import { supabase } from './utils/supabaseClient';
 
 const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+const BEGINNER_GUIDE_ACKNOWLEDGED_KEY = 'cypher-beginner-guide-acknowledged';
+
+function getInitialBeginnerGuideState() {
+  try {
+    const acknowledged =
+      window.localStorage.getItem(BEGINNER_GUIDE_ACKNOWLEDGED_KEY) === 'true';
+    return { isOpen: !acknowledged, isRequired: !acknowledged };
+  } catch (error) {
+    console.warn('Unable to read beginner guide preference:', error);
+    return { isOpen: true, isRequired: true };
+  }
+}
 
 const NAV_ITEMS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -153,6 +166,7 @@ export default function App() {
   const [isResetPasswordOpen, setIsResetPasswordOpen] = useState(() =>
     window.location.hash.includes('type=recovery')
   );
+  const [beginnerGuide, setBeginnerGuide] = useState(getInitialBeginnerGuideState);
 
   // Workbench UI state
   const [globalSearch, setGlobalSearch] = useState('');
@@ -185,6 +199,19 @@ export default function App() {
       setHistoryFetchedAt(0);
     }
     setSession(nextSession);
+  }, []);
+
+  const openBeginnerGuide = useCallback(() => {
+    setBeginnerGuide({ isOpen: true, isRequired: false });
+  }, []);
+
+  const acknowledgeBeginnerGuide = useCallback(() => {
+    try {
+      window.localStorage.setItem(BEGINNER_GUIDE_ACKNOWLEDGED_KEY, 'true');
+    } catch (error) {
+      console.warn('Unable to save beginner guide preference:', error);
+    }
+    setBeginnerGuide({ isOpen: false, isRequired: false });
   }, []);
 
   const handleInactivityLogout = useCallback(async () => {
@@ -363,6 +390,12 @@ export default function App() {
           onClose={() => setIsResetPasswordOpen(false)}
           onSuccess={() => setIsResetPasswordOpen(false)}
         />
+        <BeginnerGuideModal
+          isOpen={beginnerGuide.isOpen}
+          isRequired={beginnerGuide.isRequired}
+          onContinue={acknowledgeBeginnerGuide}
+          onClose={acknowledgeBeginnerGuide}
+        />
       </>
     );
   }
@@ -488,6 +521,14 @@ export default function App() {
 
       {/* Bottom Controls */}
       <div className="p-3 border-t border-slate-800/80 space-y-1">
+        <button
+          type="button"
+          onClick={openBeginnerGuide}
+          className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-slate-400 hover:text-slate-100 hover:bg-slate-900/80 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+        >
+          <HelpCircle className="w-4 h-4 text-slate-500" aria-hidden="true" />
+          <span>Beginner Guide</span>
+        </button>
         <button
           type="button"
           onClick={() => setIsResetPasswordOpen(true)}
@@ -620,11 +661,11 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => activateView('overview')}
+              onClick={openBeginnerGuide}
               className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-slate-800 border border-slate-700/80 transition-colors"
             >
               <HelpCircle className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Overview</span>
+              <span>Help &amp; Guide</span>
             </button>
 
             <div className="flex items-center gap-2 pl-2 border-l border-slate-800">
@@ -667,7 +708,7 @@ export default function App() {
                   )}
                 </div>
 
-                {/* 4 Live KPI Stat Cards */}
+                {/* 4 Live KPI(key performance indicator) Stat Cards */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                   <div className="p-4 rounded-xl bg-[#161e2e] border border-slate-700/70">
                     <div className="flex items-center gap-2 text-xs text-slate-400 mb-2">
@@ -940,6 +981,13 @@ export default function App() {
         hasMore={historyHasMore}
         isLoading={historyLoading}
         historyError={historyError}
+      />
+
+      <BeginnerGuideModal
+        isOpen={beginnerGuide.isOpen}
+        isRequired={beginnerGuide.isRequired}
+        onContinue={acknowledgeBeginnerGuide}
+        onClose={acknowledgeBeginnerGuide}
       />
 
       <ResetPasswordModal
