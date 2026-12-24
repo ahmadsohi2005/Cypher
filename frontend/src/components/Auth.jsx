@@ -17,6 +17,7 @@ import {
   Fingerprint,
   X,
 } from "lucide-react";
+import ThemeSelector from "./ThemeSelector";
 
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_DURATION_SECONDS = 300; // 5 minutes
@@ -37,7 +38,12 @@ function getPasswordStrength(pw) {
   return { score: 4, label: "Strong", color: "bg-emerald-400" };
 }
 
-export default function Auth({ onLogin, sessionExpiredMessage = "" }) {
+export default function Auth({
+  onLogin,
+  sessionExpiredMessage = "",
+  theme,
+  onThemeChange,
+}) {
   const [mode, setMode] = useState("login"); // 'login' | 'signup' | 'forgot'
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -290,7 +296,12 @@ export default function Auth({ onLogin, sessionExpiredMessage = "" }) {
           </span>
         </button>
 
-        <nav aria-label="Authentication help" className="flex items-center">
+        <nav aria-label="Authentication help and appearance" className="flex items-center gap-2">
+          <ThemeSelector
+            theme={theme}
+            onThemeChange={onThemeChange}
+            className="max-w-[9rem] px-2 py-1.5"
+          />
           <button
             type="button"
             onClick={() => setShowHelp(true)}

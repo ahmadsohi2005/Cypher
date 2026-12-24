@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, memo, lazy, Suspense } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, memo, lazy, Suspense } from 'react';
 import {
   Shield,
   ShieldAlert,
@@ -32,11 +32,14 @@ import ActivitySidebar from './components/ActivitySidebar';
 import Auth from './components/Auth';
 import BeginnerGuideModal from './components/BeginnerGuideModal';
 import ResetPasswordModal from './components/ResetPasswordModal';
+import ThemeSelector from './components/ThemeSelector';
 import { getHistory, clearHistory, HISTORY_PAGE_SIZE } from './utils/historyManager';
 import { supabase } from './utils/supabaseClient';
 
 const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 const BEGINNER_GUIDE_ACKNOWLEDGED_KEY = 'cypher-beginner-guide-acknowledged';
+const THEME_STORAGE_KEY = 'cypher-color-theme';
+const AVAILABLE_THEMES = ['dark', 'light', 'colorblind'];
 
 function getInitialBeginnerGuideState() {
   try {
@@ -46,6 +49,16 @@ function getInitialBeginnerGuideState() {
   } catch (error) {
     console.warn('Unable to read beginner guide preference:', error);
     return { isOpen: true, isRequired: true };
+  }
+}
+
+function getInitialTheme() {
+  try {
+    const savedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
+    return AVAILABLE_THEMES.includes(savedTheme) ? savedTheme : 'dark';
+  } catch (error) {
+    console.warn('Unable to read color theme preference:', error);
+    return 'dark';
   }
 }
 
@@ -167,6 +180,7 @@ export default function App() {
     window.location.hash.includes('type=recovery')
   );
   const [beginnerGuide, setBeginnerGuide] = useState(getInitialBeginnerGuideState);
+  const [theme, setTheme] = useState(getInitialTheme);
 
   // Workbench UI state
   const [globalSearch, setGlobalSearch] = useState('');
@@ -179,6 +193,15 @@ export default function App() {
   const historyRequestIdRef = useRef(0);
   const historyFiltersRef = useRef({ fromDate: '', toDate: '' });
   const currentUserIdRef = useRef(null);
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.cypherTheme = theme;
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch (error) {
+      console.warn('Unable to save color theme preference:', error);
+    }
+  }, [theme]);
 
   const activateView = useCallback((view) => {
     setActiveView(view);
@@ -383,6 +406,8 @@ export default function App() {
             setSessionExpiredMsg('');
             applySession(newSession);
           }}
+          theme={theme}
+          onThemeChange={setTheme}
           sessionExpiredMessage={sessionExpiredMsg}
         />
         <ResetPasswordModal
@@ -521,6 +546,10 @@ export default function App() {
 
       {/* Bottom Controls */}
       <div className="p-3 border-t border-slate-800/80 space-y-1">
+        <div className="px-3 py-1">
+          <p className="mb-1.5 text-[11px] font-medium text-slate-400">Appearance</p>
+          <ThemeSelector theme={theme} onThemeChange={setTheme} />
+        </div>
         <button
           type="button"
           onClick={openBeginnerGuide}
@@ -834,6 +863,7 @@ export default function App() {
                               </td>
                               <td className="px-4 py-3 whitespace-nowrap">
                                 <span
+                                  data-severity={row.severity}
                                   className={`inline-block px-2.5 py-0.5 rounded-full border text-[10px] font-mono font-bold tracking-wider ${
                                     SEVERITY_BADGES[row.severity] || SEVERITY_BADGES.CLEAN
                                   }`}
