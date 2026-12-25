@@ -51,9 +51,10 @@ It is intended for authorized security testing, education, blue-team analysis, a
 
 ### 1. Clone the project
 
-powershell
+```powershell
 git clone https://github.com/ahmadsohi2005/Cypher.git
 cd Cypher
+```
 
 ### 2. Start the backend
 
